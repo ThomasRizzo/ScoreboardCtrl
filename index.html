@@ -403,67 +403,97 @@
         document.addEventListener('pointerdown', unlockAudio, { passive: true });
 
         // Referee pea-whistle blast, synthesized with Web Audio (no audio file,
-        // so the OTA image does not grow). A ~3 kHz carrier is warbled by a
-        // ~32 Hz LFO in both pitch and loudness, like the pea rattling, with a
-        // little band-passed noise for breath. A compressor lets it run loud
-        // without harsh clipping. Works on a live or OfflineAudioContext.
-        function whistle(ctx, t0) {
-            const dur = 0.9;
+        // so the OTA image does not grow). A harsh sawtooth/square tone around
+        // 2.6-3.3 kHz gets a fast, irregular pitch trill from the pea (40-70 Hz,
+        // jittered rate and depth), only shallow loudness wobble, and plenty of
+        // band-passed breath noise. Sharp "tweet" onset with a small pitch rise,
+        // then a sustained blast. A compressor lets it run loud without harsh
+        // clipping. Works on a live or OfflineAudioContext.
+        //
+        // Presets: switch WHISTLE_PRESET to 'A', 'B', or 'C' to try another.
+        //   A: sawtooth 2.8 kHz, trill ~45-60 Hz, +/-4.5%
+        //   B: square 3.15 kHz, faster trill ~55-70 Hz, +/-3.5%, more breath
+        //   C: sawtooth 2.65 kHz + soft clip, trill ~40-55 Hz, +/-6%, longest
+        const WHISTLE_PRESETS = {
+            A: { wave: 'sawtooth', freq: 2800, dur: 1.0, trillLo: 45, trillHi: 60, trillDepth: 0.045, amDepth: 0.12, breath: 0.22, drive: 0 },
+            B: { wave: 'square', freq: 3150, dur: 0.9, trillLo: 55, trillHi: 70, trillDepth: 0.035, amDepth: 0.10, breath: 0.30, drive: 0 },
+            C: { wave: 'sawtooth', freq: 2650, dur: 1.15, trillLo: 40, trillHi: 55, trillDepth: 0.06, amDepth: 0.15, breath: 0.25, drive: 3 },
+        };
+        const WHISTLE_PRESET = 'A';
+
+        function whistle(ctx, t0, presetName) {
+            const p = WHISTLE_PRESETS[presetName || WHISTLE_PRESET] || WHISTLE_PRESETS.A;
+            const dur = p.dur;
             const end = t0 + dur;
             const comp = ctx.createDynamicsCompressor();
-            comp.threshold.value = -10;
-            comp.knee.value = 6;
+            comp.threshold.value = -12;
+            comp.knee.value = 4;
             comp.ratio.value = 12;
             comp.attack.value = 0.002;
-            comp.release.value = 0.1;
+            comp.release.value = 0.08;
             comp.connect(ctx.destination);
 
+            // Envelope: sharp tweet, sustain, short release.
             const env = ctx.createGain();
             env.gain.setValueAtTime(0.0001, t0);
-            env.gain.exponentialRampToValueAtTime(1.0, t0 + 0.015);
-            env.gain.setValueAtTime(1.0, end - 0.09);
+            env.gain.exponentialRampToValueAtTime(1.0, t0 + 0.008);
+            env.gain.setValueAtTime(1.0, end - 0.06);
             env.gain.exponentialRampToValueAtTime(0.0001, end);
             env.connect(comp);
 
-            // Amplitude modulation: gain swings between about 0.45 and 1.0.
+            // Tone path: oscillator -> optional soft clip -> tone filter.
+            const osc = ctx.createOscillator();
+            osc.type = p.wave;
+            let toneOut = osc;
+            if (p.drive > 0) {
+                const shaper = ctx.createWaveShaper();
+                const n = 1024;
+                const curve = new Float32Array(n);
+                for (let i = 0; i < n; i++) {
+                    const x = (i * 2) / (n - 1) - 1;
+                    curve[i] = Math.tanh(p.drive * x) / Math.tanh(p.drive);
+                }
+                shaper.curve = curve;
+                shaper.oversample = '2x';
+                osc.connect(shaper);
+                toneOut = shaper;
+            }
+            const tone = ctx.createGain();
+            tone.gain.value = 0.55;
+            toneOut.connect(tone);
+
+            // Pitch: small rise over the first 40 ms, then the pea trill:
+            // alternating up/down with jittered half-period and depth.
+            const f = osc.frequency;
+            f.setValueAtTime(p.freq * 0.94, t0);
+            f.linearRampToValueAtTime(p.freq, t0 + 0.04);
+            let t = t0 + 0.04;
+            let dir = 1;
+            const trill = [];
+            while (t < end) {
+                const rate = p.trillLo + Math.random() * (p.trillHi - p.trillLo);
+                const half = 1 / (2 * rate);
+                const depth = p.trillDepth * (0.55 + Math.random() * 0.45);
+                t += half;
+                const v = p.freq * (1 + dir * depth);
+                f.linearRampToValueAtTime(v, Math.min(t, end));
+                trill.push([t, v]);
+                dir = -dir;
+            }
+
+            // Loudness wobble: shallow (amDepth), following the same irregular
+            // trill timing so it tracks the pea without chopping.
             const am = ctx.createGain();
-            am.gain.value = 0.72;
-            am.connect(env);
-            const lfo = ctx.createOscillator();
-            lfo.type = 'sine';
-            lfo.frequency.value = 32;
-            const amDepth = ctx.createGain();
-            amDepth.gain.value = 0.28;
-            lfo.connect(amDepth);
-            amDepth.connect(am.gain);
+            am.gain.setValueAtTime(1.0, t0);
+            for (const [tt, v] of trill) {
+                const up = v >= p.freq ? 1 : -1;
+                am.gain.linearRampToValueAtTime(1.0 + up * p.amDepth * 0.5, Math.min(tt, end));
+            }
 
-            // Frequency modulation: +/- 140 Hz around the carrier.
-            const fmDepth = ctx.createGain();
-            fmDepth.gain.value = 140;
-            lfo.connect(fmDepth);
+            tone.connect(am);
 
-            const carrier = ctx.createOscillator();
-            carrier.type = 'sine';
-            carrier.frequency.value = 3000;
-            fmDepth.connect(carrier.frequency);
-            const carrierGain = ctx.createGain();
-            carrierGain.gain.value = 0.7;
-            carrier.connect(carrierGain);
-            carrierGain.connect(am);
-
-            const harmonic = ctx.createOscillator();
-            harmonic.type = 'sine';
-            harmonic.frequency.value = 6000;
-            const hfm = ctx.createGain();
-            hfm.gain.value = 280;
-            lfo.connect(hfm);
-            hfm.connect(harmonic.frequency);
-            const harmonicGain = ctx.createGain();
-            harmonicGain.gain.value = 0.18;
-            harmonic.connect(harmonicGain);
-            harmonicGain.connect(am);
-
-            // Breath: short loop of white noise, band-passed near the carrier.
+            // Breath: white noise, band-passed around the fundamental and the
+            // second harmonic, at roughly -12 to -18 dB relative to the tone.
             const noiseLen = Math.floor(ctx.sampleRate * 0.5);
             const noiseBuf = ctx.createBuffer(1, noiseLen, ctx.sampleRate);
             const nd = noiseBuf.getChannelData(0);
@@ -471,20 +501,23 @@
             const noise = ctx.createBufferSource();
             noise.buffer = noiseBuf;
             noise.loop = true;
-            const bp = ctx.createBiquadFilter();
-            bp.type = 'bandpass';
-            bp.frequency.value = 3200;
-            bp.Q.value = 1.2;
-            const noiseGain = ctx.createGain();
-            noiseGain.gain.value = 0.25;
-            noise.connect(bp);
-            bp.connect(noiseGain);
-            noiseGain.connect(am);
-
-            for (const n of [lfo, carrier, harmonic, noise]) {
-                n.start(t0);
-                n.stop(end + 0.02);
+            for (const [mult, q, g] of [[1.0, 1.0, 1.0], [2.0, 1.4, 0.7]]) {
+                const bp = ctx.createBiquadFilter();
+                bp.type = 'bandpass';
+                bp.frequency.value = Math.min(p.freq * mult, ctx.sampleRate * 0.45);
+                bp.Q.value = q;
+                const ng = ctx.createGain();
+                ng.gain.value = p.breath * g;
+                noise.connect(bp);
+                bp.connect(ng);
+                ng.connect(am);
             }
+
+            am.connect(env);
+            osc.start(t0);
+            osc.stop(end + 0.02);
+            noise.start(t0);
+            noise.stop(end + 0.02);
         }
 
         function playWhistle() {
