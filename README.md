@@ -8,6 +8,8 @@ Join **Scoreboard**, then open **`http://192.168.0.1/`**. That IP always stays o
 
 Default period clock is **7:30** (polo).
 
+![Phone UI with Buzzer and Foul buttons](docs/web-ui.png)
+
 ## Modes
 
 | Build | What it does |
@@ -23,9 +25,26 @@ Do not use GP1 as a blinky: that pin is the start/stop pulse. GP0 is unused.
 
 - Compact two-column home/away scores, timer, set-clock; **Dev** reveals onboard LED and OTA file upload
 - Optimistic +/- so taps feel instant; 280 ms lockout so one tap is +1
+- Set-clock presets **6:00** and **7:30** fill the minutes/seconds fields and set the clock
+- **Reset** (clock) and **Reset score** need a press-and-hold of 700 ms. A fill sweeps across the button while it is held; lifting early or sliding more than 10 px cancels. A short tap only changes the label to "Hold to reset" for about 1 s
+- **Buzzer** (bottom row) pulses AUX (GP13), as before. **Foul**, beside it, stops the clock and then sounds the buzzer: the page sends `/api/ctrl/stop`, then `/api/ctrl/aux`. Stop only acts on a running clock, so Foul on a stopped clock does not start it
+- If the event stream is refused with 503 (4 streams already open) or drops, the page polls `/api/status` and retries the stream after 3–5 s, with jitter. It closes the stream while the page is hidden and reconnects when the page is visible again
 - iOS captive-portal sheet usually opens the UI on join
 - Android often will not pop a sign-in sheet; type `http://192.168.0.1` (include `http://`)
 - **Refresh** reloads `http://192.168.0.1/`
+
+## Watchdog
+
+The hardware watchdog is 8 s. `watchdog_task` feeds it once a second only while every required task has checked in within the last 5 s. If a required task stops checking in, the feeder logs `watchdog: stale <task>, letting the watchdog reset` and stops feeding, and the hardware watchdog resets the Pico about 8 s after the last feed. The next boot logs `watchdog timeout` as the reset reason.
+
+| Required check-in | How it keeps checking in |
+|---|---|
+| `board_task` | Each loop. Its idle wait for a command times out after 500 ms. |
+| `heartbeat_task` | Each loop, about once a second. |
+| `read_serial` (hardware) | Each loop. The UART read times out after 1 s, so a silent or switched-off scoreboard still checks in. |
+| `timer_task` (simulate) | Each loop, once a second. |
+
+`wifi_task`, `net_task`, the HTTP workers, and DHCP/DNS/mDNS are not checked: they block while idle, so requiring them would cause false resets. Check-ins start at boot time, so a task that has not run yet is not stale. OTA flash writes feed the watchdog themselves, so an upload does not trip it.
 
 ## Limits
 
@@ -275,11 +294,11 @@ It behaves like the firmware's simulate build: the clock starts at 07:30, counts
 - `memory-standalone.x` — whole-flash map for `just program` (no bootloader)
 - `src/net_services.rs` — DHCP, DNS hijack, mDNS (`scoreboard.local` / `sb.local`)
 - `src/ap_log.rs` — AP/captive trace via `log`
-- `src/lib.rs` / `src/decode.rs` / `src/net_proto.rs` — host-tested clock decode and DHCP/DNS helpers
+- `src/lib.rs` / `src/decode.rs` / `src/net_proto.rs` / `src/watchdog.rs` — host-tested clock decode, DHCP/DNS helpers, and the watchdog stale check
 - `index.html` — phone UI (compiled into the firmware)
 - `docs/architecture.html` — tasks and the clock/event flow
 - `justfile` — setup, flash, OTA, probe-rs
-- `scripts/` — probe udev rules, UF2 merge
+- `scripts/` — probe udev rules, UF2 merge, host emulator (`emulator.py`)
 - `cyw43-firmware/` — CYW43439 firmware + Pico W NVRAM
 
 ## Network
