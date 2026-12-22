@@ -14,7 +14,7 @@ Default period clock is **7:30** (polo).
 
 | Build | What it does |
 |---|---|
-| **hardware** (`just` default, `--no-default-features`) | 50 ms pulses on GP1–GP11 / GP13 through a CD74HCT4066, time from UART1 GP21 RX at 38400. |
+| **hardware** (`just` default, `--no-default-features`) | 50 ms pulses on GP1–GP11 / GP13 through a CD74HCT4066 (set-timer min/sec trains use 100 ms on / 100 ms off), time from UART1 GP21 RX at 38400. |
 | **simulate** (`just …-sim`, cargo feature `simulate`) | Software timer and scores, onboard LED. Use when the SK2229R is not wired. |
 
 `cargo build` still enables `simulate` unless you pass `--no-default-features`. `just` recipes pass that flag for you.
@@ -25,7 +25,7 @@ Do not use GP1 as a blinky: that pin is the start/stop pulse. GP0 is unused.
 
 - Compact two-column home/away scores, timer, set-clock; **Dev** reveals onboard LED and OTA file upload
 - Optimistic +/- so taps feel instant; 280 ms lockout so one tap is +1
-- Set-clock presets **6:00** and **7:30** fill the minutes/seconds fields and set the clock
+- Set-clock presets **6:00** and **7:30** fill the minutes/seconds fields and set the clock. Manual set and both presets go to `/api/timer/set`, which stops the clock first if it is running
 - **Reset** (clock) and **Reset score** need a press-and-hold of 700 ms. A fill sweeps across the button while it is held; lifting early or sliding more than 10 px cancels. A short tap only changes the label to "Hold to reset" for about 1 s
 - **Buzzer** (bottom row) pulses AUX (GP13), as before. **Foul**, beside it, plays a loud referee whistle on the phone: a real recording, embedded as a 5 KB mono MP3 (CC0; WHISTLE_SOURCE = 'synth' in index.html switches to a synthesized fallback), stops the clock, and sounds the buzzer: the page sends `/api/ctrl/stop`, then `/api/ctrl/aux`. Stop only acts on a running clock, so Foul on a stopped clock does not start it
 - If the event stream is refused with 503 (4 streams already open) or drops, the page polls `/api/status` and retries the stream after 3–5 s, with jitter. It closes the stream while the page is hidden and reconnects when the page is visible again
@@ -86,7 +86,7 @@ The hardware watchdog is 8 s. `watchdog_task` feeds it once a second only while 
 | SWD / Pico Debug Probe | defmt RTT (`just program`, `just attach-ota`) |
 | Onboard LED | CYW43 gpio 0 (not GP0); UI under **Dev** |
 
-SK2229R packet (6 bytes, UART 38400): `60 | chk | unk0 | minutes | seconds | unk1`. Minutes and seconds are raw binary. Frames start with `0x60`; minutes ≤ 99 / seconds ≤ 59. `chk` / `unk0` / `unk1` are still being reverse-engineered. At `DEFMT_LOG=debug`, hardware builds dump UART1 bytes as hex on the log facade (defmt RTT, or USB CDC with `--features usb-log`) so unused fields (shot clock, CRC) and any other traffic are visible. The SK2229R’s own buttons can change time and start/stop at any time. Hardware `time` and `running` follow UART only: stopped if MM:SS is `00:00` or unchanged for ≥2 s; otherwise running. Start/stop GPIO is a toggle and is pulsed only when that UART flag (or a pending desired state from a recent pulse) disagrees with the request — it does not write `running`. Duplicate `/start` or `/stop` before UART confirms (next tick, or up to 2 s freeze) does not pulse again. Hardware `/api/timer/set` stops a running clock before min/sec pulses so the several-second GPIO train cannot race the countdown. Scores are 0–99 and exist only on the Pico (UART does not carry home/away; a score change on the board cannot be mirrored).
+SK2229R packet (6 bytes, UART 38400): `60 | chk | unk0 | minutes | seconds | unk1`. Minutes and seconds are raw binary. Frames start with `0x60`; minutes ≤ 99 / seconds ≤ 59. `chk` / `unk0` / `unk1` are still being reverse-engineered. At `DEFMT_LOG=debug`, hardware builds dump UART1 bytes as hex on the log facade (defmt RTT, or USB CDC with `--features usb-log`) so unused fields (shot clock, CRC) and any other traffic are visible. The SK2229R’s own buttons can change time and start/stop at any time. Hardware `time` and `running` follow UART only: stopped if MM:SS is `00:00` or unchanged for ≥2 s; otherwise running. Start/stop GPIO is a toggle and is pulsed only when that UART flag (or a pending desired state from a recent pulse) disagrees with the request — it does not write `running`. Duplicate `/start` or `/stop` before UART confirms (next tick, or up to 2 s freeze) does not pulse again. Hardware `/api/timer/set` stops a running clock before min/sec pulses so the several-second GPIO train cannot race the countdown. Stop is idempotent (GP1 is pulsed only if the clock is running). During the train the firmware keeps "stopped" as the desired run state, because the set pulses themselves change UART MM:SS and would otherwise look like a running clock; it re-stops only after a `/start` arrives mid-train. Set-timer min/sec pulses are 100 ms on / 100 ms off; all other pulses are 50 ms on / 50 ms off. Scores are 0–99 and exist only on the Pico (UART does not carry home/away; a score change on the board cannot be mirrored).
 
 The AP is open (no password). Anyone on **Scoreboard** can change the clock and scores.
 
@@ -211,7 +211,7 @@ POST /api/ctrl/away-inc
 POST /api/ctrl/away-dec
 POST /api/ctrl/scores-zero        (hardware: one pulse on GP11 clear)
 POST /api/ctrl/aux                 (hardware: pulse GP13)
-POST /api/timer/set/{min}/{sec}   (hardware: stop if running, then GP7–GP10 pulses from frozen UART time; simulate: set software clock and stop)
+POST /api/timer/set/{min}/{sec}   (hardware: stop if running, then GP7–GP10 pulses at 100 ms on / 100 ms off from frozen UART time; simulate: set software clock and stop)
 POST /api/ota                     (--features ota) raw ACTIVE .bin, max 896 KiB
 POST /led/on
 POST /led/off
