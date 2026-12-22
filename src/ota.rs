@@ -52,6 +52,27 @@ pub fn reset_pending() -> bool {
     OTA_RESET.load(Ordering::Relaxed)
 }
 
+/// Log the embassy-boot state the bootloader left for this image, before
+/// `mark_booted` commits it: `Swap` = trial boot of a new image, `Revert` = the
+/// previous trial failed and the old image was restored, `Boot` = normal boot.
+pub fn log_boot_state(flash: SharedFlash) {
+    let mut aligned = AlignedBuffer([0; WRITE_SIZE]);
+    let config = FirmwareUpdaterConfig::from_linkerfile_blocking(flash, flash);
+    let mut updater = BlockingFirmwareUpdater::new(config, &mut aligned.0);
+    match updater.get_state() {
+        Ok(state) => {
+            let what = match state {
+                embassy_boot_rp::State::Boot => "normal boot",
+                embassy_boot_rp::State::Swap => "trial boot of new image",
+                embassy_boot_rp::State::Revert => "rolled back to previous image",
+                embassy_boot_rp::State::DfuDetach => "dfu detach",
+            };
+            log::info!("boot: embassy-boot state {:?} ({})", state, what);
+        }
+        Err(e) => log::warn!("boot: embassy-boot state read failed {:?}", e),
+    }
+}
+
 pub fn mark_booted(flash: SharedFlash) {
     let mut aligned = AlignedBuffer([0; WRITE_SIZE]);
     let config = FirmwareUpdaterConfig::from_linkerfile_blocking(flash, flash);
@@ -139,6 +160,15 @@ impl RequestHandlerService for OtaService {
         }
 
         let result = self.run_ota(&mut request).await;
+        match &result {
+            Ok(()) => {}
+            Err(OtaError::BadRequest(m)) => log::warn!("ota: rejected: {}", m.trim_end()),
+            Err(OtaError::TooLarge) => {
+                log::warn!("ota: rejected: image larger than {} bytes", ACTIVE_CAPACITY)
+            }
+            Err(OtaError::Truncated) => log::warn!("ota: rejected: truncated upload"),
+            Err(OtaError::Flash) | Err(OtaError::Io) => {}
+        }
         OTA_BUSY.store(false, Ordering::Release);
 
         let reply = match result {

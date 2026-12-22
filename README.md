@@ -67,7 +67,7 @@ Do not use GP1 as a blinky: that pin is the start/stop pulse. GP0 is unused.
 | SWD / Pico Debug Probe | defmt RTT (`just program`, `just attach-ota`) |
 | Onboard LED | CYW43 gpio 0 (not GP0); UI under **Dev** |
 
-SK2229R packet (6 bytes, UART 38400): `60 | chk | unk0 | minutes | seconds | unk1`. Minutes and seconds are raw binary. Frames start with `0x60`; minutes ≤ 99 / seconds ≤ 59. `chk` / `unk0` / `unk1` are still being reverse-engineered. Hardware builds dump every UART1 byte as hex on the log facade (defmt RTT, or USB CDC with `--features usb-log`) so unused fields (shot clock, CRC) and any other traffic are visible. The SK2229R’s own buttons can change time and start/stop at any time. Hardware `time` and `running` follow UART only: stopped if MM:SS is `00:00` or unchanged for ≥2 s; otherwise running. Start/stop GPIO is a toggle and is pulsed only when that UART flag (or a pending desired state from a recent pulse) disagrees with the request — it does not write `running`. Duplicate `/start` or `/stop` before UART confirms (next tick, or up to 2 s freeze) does not pulse again. Hardware `/api/timer/set` stops a running clock before min/sec pulses so the several-second GPIO train cannot race the countdown. Scores are 0–99 and exist only on the Pico (UART does not carry home/away; a score change on the board cannot be mirrored).
+SK2229R packet (6 bytes, UART 38400): `60 | chk | unk0 | minutes | seconds | unk1`. Minutes and seconds are raw binary. Frames start with `0x60`; minutes ≤ 99 / seconds ≤ 59. `chk` / `unk0` / `unk1` are still being reverse-engineered. At `DEFMT_LOG=debug`, hardware builds dump UART1 bytes as hex on the log facade (defmt RTT, or USB CDC with `--features usb-log`) so unused fields (shot clock, CRC) and any other traffic are visible. The SK2229R’s own buttons can change time and start/stop at any time. Hardware `time` and `running` follow UART only: stopped if MM:SS is `00:00` or unchanged for ≥2 s; otherwise running. Start/stop GPIO is a toggle and is pulsed only when that UART flag (or a pending desired state from a recent pulse) disagrees with the request — it does not write `running`. Duplicate `/start` or `/stop` before UART confirms (next tick, or up to 2 s freeze) does not pulse again. Hardware `/api/timer/set` stops a running clock before min/sec pulses so the several-second GPIO train cannot race the countdown. Scores are 0–99 and exist only on the Pico (UART does not carry home/away; a score change on the board cannot be mirrored).
 
 The AP is open (no password). Anyone on **Scoreboard** can change the clock and scores.
 
@@ -207,6 +207,48 @@ Unknown GETs (captive-portal probes such as `/generate_204`) 302 to `http://192.
 ```
 
 The phone keeps a `GET /api/events` stream so the clock digit updates when the UART frame (or the simulate tick) changes MM:SS. The same event carries scores, running, and the LED. While the stream is down, the page polls `GET /api/status` every 350 ms. The path is drawn in [`docs/architecture.html`](docs/architecture.html).
+
+## Debugging with the probe
+
+Probe logs go over defmt RTT. Attach with the Pico Debug Probe:
+
+```
+just program-ota          # flash bootloader + ACTIVE app, reset, attach
+just attach-ota           # attach to the running app, no flash
+probe-rs reset --chip RP2040 --probe 2e8a:000c && just attach-ota   # recapture boot
+just attach-bootloader    # bootloader logs, for a failed jump
+```
+
+**Log level.** `DEFMT_LOG` is set at compile time. Every probe recipe defaults to `info`. To see more, build and flash with `DEFMT_LOG=debug just program-ota` (or `trace`). For an OTA image, use `DEFMT_LOG=debug just release-ota`. The level is baked into the image, so attaching with a different `DEFMT_LOG` doesn't change anything unless you rebuild. At `debug` the cyw43 driver's own debug and trace lines are dropped so the log stays readable. A panic prints its message and location over defmt (`panic-probe` with `print-defmt`).
+
+**Prefixes.** Each line starts with its subsystem:
+
+| Prefix | What it covers | Level |
+|---|---|---|
+| `boot:` | version, git hash, date, `fw=hardware/simulate`, `ota=`, reset reason, embassy-boot state (`Boot` normal, `Swap` trial boot of a new image, `Revert` rolled back) | info |
+| `wifi:` | AP up | info (init steps at debug) |
+| `dhcp:` | DHCP OFFER/ACK/NAK per phone, the closest thing to station join | info |
+| `dns:` `mdns:` `net:` | name lookups, socket binds | debug |
+| `http:` | worker connect/disconnect with live worker count, each request except `/api/status` | debug |
+| `sse:` | `open n/4`, `close n/4`, `rejected 503 busy` | info / warn |
+| `uart:` | start line, rejected frames with the reason, errors, 10 s summary | info / warn |
+| `uart:` | raw bytes, skipped bytes, each changed frame | debug |
+| `gpio:` | LED, score pulses, reset, aux/buzzer, start/stop pulse decision | info |
+| `timer:` | set requested time, starting UART time, pulse deltas, done line with pulses per direction and UART readback | info |
+| `clock:` | clock unchanged for 2 s, so marked stopped | info |
+| `ota:` | upload start, bytes written, `mark_updated`, soft reset, `mark_booted`, rejections and errors | info / warn / error |
+
+**UART summary.** Every 10 s, if bytes are arriving:
+
+```
+uart: summary ok=250 rejected=0 skipped=0 errors=0 avg_interval_ms=40 frames_per_read=5.2
+```
+
+- `ok`, `rejected`, `skipped` and `errors` are totals since boot. `skipped` counts bytes before a `0x60` start byte.
+- `avg_interval_ms` is the window length divided by the good frames in it. This is how to measure the scoreboard's frame rate. The UART read returns 32 bytes at a time, so the gap between single frames can't be measured directly yet.
+- `frames_per_read` is good frames per 32-byte read, to one decimal.
+
+At the default `info` level, a running clock logs nothing per frame. Raise to `debug` to see each changed frame.
 
 ## Layout
 

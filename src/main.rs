@@ -61,7 +61,9 @@ use portable_atomic::{AtomicBool, AtomicU32, Ordering};
 use scoreboard_ctrl::decode::start_stop_pulse_needed;
 use scoreboard_ctrl::decode::{clock_is_running, resolve_pending_running, STOPPED_AFTER_MS};
 #[cfg(not(feature = "simulate"))]
-use scoreboard_ctrl::decode::{parse_clock_packet, write_hex, PACKET_LEN, PACKET_SOF};
+use scoreboard_ctrl::decode::{
+    parse_clock_packet, write_hex, PACKET_LEN, PACKET_MIN_INDEX, PACKET_SOF,
+};
 
 git_testament_macros!(fw);
 
@@ -109,6 +111,8 @@ const APPLE_SUCCESS: &str = "<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Succ
 static SERVED_UI: AtomicBool = AtomicBool::new(false);
 static LAST_UI_MS: AtomicU32 = AtomicU32::new(0);
 static HTTP_LIVE: portable_atomic::AtomicU8 = portable_atomic::AtomicU8::new(0);
+/// Open `/api/events` streams, for the sse: open/close lines.
+static SSE_LIVE: portable_atomic::AtomicU8 = portable_atomic::AtomicU8::new(0);
 
 /// After this, a new phone's Apple captive probe is 302'd again.
 const UI_CAPTIVE_MS: u32 = 90_000;
@@ -672,6 +676,8 @@ impl picoserve::routing::RequestHandlerService for EventsService {
                 .write_to(connection, response_writer)
                 .await;
         };
+        let live = SSE_LIVE.fetch_add(1, Ordering::Relaxed).saturating_add(1);
+        log::info!("sse: open {}/{}", live, MAX_EVENT_STREAMS);
         EventStream(StatusEvents {
             scoreboard: self.scoreboard,
             rx,
@@ -684,6 +690,14 @@ impl picoserve::routing::RequestHandlerService for EventsService {
 struct StatusEvents {
     scoreboard: SharedScoreboard,
     rx: embassy_sync::watch::Receiver<'static, Cs, (), MAX_EVENT_STREAMS>,
+}
+
+/// Runs when the stream ends: client gone, write timeout, or socket timeout.
+impl Drop for StatusEvents {
+    fn drop(&mut self) {
+        let live = SSE_LIVE.fetch_sub(1, Ordering::Relaxed).saturating_sub(1);
+        log::info!("sse: close {}/{}", live, MAX_EVENT_STREAMS);
+    }
 }
 
 impl StatusEvents {
@@ -810,7 +824,24 @@ async fn board_task(
     let mut pending_away_dec = 0u16;
     let mut pending_min: i16 = 0;
     let mut pending_sec: i16 = 0;
+    // Hardware set-timer in progress: requested time, and pulses sent per direction
+    // [min+, min-, sec+, sec-]. Logged with the UART readback when the train ends.
+    #[cfg(not(feature = "simulate"))]
+    let mut set_log: Option<(u8, u8, [u16; 4])> = None;
     loop {
+        #[cfg(not(feature = "simulate"))]
+        if pending_min == 0 && pending_sec == 0 {
+            if let Some((rm, rs, p)) = set_log.take() {
+                // UART confirms a pulse on its next frame, so this readback can
+                // lag the last pulse by one frame interval.
+                let s = scoreboard.0.lock().await;
+                log::info!(
+                    "timer: set {:02}:{:02} done pulses min+{} min-{} sec+{} sec-{} uart readback {:02}:{:02}",
+                    rm, rs, p[0], p[1], p[2], p[3], s.minutes, s.seconds
+                );
+            }
+        }
+
         let has_pending =
             pending_home_dec > 0 || pending_away_dec > 0 || pending_min != 0 || pending_sec != 0;
         let cmd = if has_pending {
@@ -982,6 +1013,13 @@ async fn board_task(
                 Command::Reset => {
                     pending_min = 0;
                     pending_sec = 0;
+                    #[cfg(not(feature = "simulate"))]
+                    if let Some((rm, rs, p)) = set_log.take() {
+                        log::info!(
+                            "timer: set {:02}:{:02} cancelled by reset after pulses min+{} min-{} sec+{} sec-{}",
+                            rm, rs, p[0], p[1], p[2], p[3]
+                        );
+                    }
                     #[cfg(feature = "simulate")]
                     {
                         let mut s = scoreboard.0.lock().await;
@@ -1024,6 +1062,13 @@ async fn board_task(
                         let s = scoreboard.0.lock().await;
                         pending_min = min as i16 - s.minutes as i16;
                         pending_sec = sec as i16 - s.seconds as i16;
+                        if let Some((rm, rs, p)) = set_log.take() {
+                            log::info!(
+                                "timer: set {:02}:{:02} superseded after pulses min+{} min-{} sec+{} sec-{}",
+                                rm, rs, p[0], p[1], p[2], p[3]
+                            );
+                        }
+                        set_log = Some((min, sec, [0; 4]));
                         log::info!(
                             "timer: set {:02}:{:02} from uart {:02}:{:02} dmin={} dsec={} stop_pulse={}",
                             min,
@@ -1068,15 +1113,31 @@ async fn board_task(
             if pending_min > 0 {
                 pulse(&mut io.min_inc).await;
                 pending_min -= 1;
+                #[cfg(not(feature = "simulate"))]
+                if let Some((_, _, p)) = set_log.as_mut() {
+                    p[0] += 1;
+                }
             } else if pending_min < 0 {
                 pulse(&mut io.min_dec).await;
                 pending_min += 1;
+                #[cfg(not(feature = "simulate"))]
+                if let Some((_, _, p)) = set_log.as_mut() {
+                    p[1] += 1;
+                }
             } else if pending_sec > 0 {
                 pulse(&mut io.sec_inc).await;
                 pending_sec -= 1;
+                #[cfg(not(feature = "simulate"))]
+                if let Some((_, _, p)) = set_log.as_mut() {
+                    p[2] += 1;
+                }
             } else if pending_sec < 0 {
                 pulse(&mut io.sec_dec).await;
                 pending_sec += 1;
+                #[cfg(not(feature = "simulate"))]
+                if let Some((_, _, p)) = set_log.as_mut() {
+                    p[3] += 1;
+                }
             }
         }
     }
@@ -1118,11 +1179,50 @@ async fn read_serial(
     let mut last_raw = Instant::now();
     let mut skip = [0u8; 16];
     let mut skip_n = 0usize;
+    // Counters for the 10 s `uart: summary` line.
+    let mut ok_frames = 0u32;
+    let mut rejected = 0u32;
+    let mut skipped = 0u32;
+    let mut errors = 0u32;
+    let mut window_frames = 0u32;
+    let mut window_batches = 0u32;
+    let mut avg_interval_ms = 0u64;
+    let mut last_summary = Instant::now();
     log::info!("uart: UART1 38400 GP21 RX (GP20 TX)");
     loop {
         match rx.read(&mut dma_buf).await {
             Ok(_) => {
                 let now = Instant::now();
+                window_batches = window_batches.wrapping_add(1);
+                let window_ms = now.saturating_duration_since(last_summary).as_millis();
+                if window_ms >= 10_000 {
+                    last_summary = now;
+                    // Reads return 32 bytes (about 5 frames) at a time, so single
+                    // frame gaps are not measurable here. Average over the window:
+                    // time per frame, and frames per 32-byte read.
+                    avg_interval_ms = if window_frames > 0 {
+                        window_ms / window_frames as u64
+                    } else {
+                        0
+                    };
+                    let frames_per_read_x10 = if window_batches > 0 {
+                        window_frames * 10 / window_batches
+                    } else {
+                        0
+                    };
+                    log::info!(
+                        "uart: summary ok={} rejected={} skipped={} errors={} avg_interval_ms={} frames_per_read={}.{}",
+                        ok_frames,
+                        rejected,
+                        skipped,
+                        errors,
+                        avg_interval_ms,
+                        frames_per_read_x10 / 10,
+                        frames_per_read_x10 % 10
+                    );
+                    window_frames = 0;
+                    window_batches = 0;
+                }
                 if now.saturating_duration_since(last_raw).as_millis() >= 2000 {
                     last_raw = now;
                     let mut hex = [0u8; 95];
@@ -1135,6 +1235,7 @@ async fn read_serial(
                 for &byte in dma_buf.iter() {
                     if buf_idx == 0 {
                         if byte != PACKET_SOF {
+                            skipped = skipped.wrapping_add(1);
                             skip[skip_n] = byte;
                             skip_n += 1;
                             if skip_n == skip.len() {
@@ -1159,8 +1260,23 @@ async fn read_serial(
                     }
                     buf_idx = 0;
                     let Some((minutes, seconds)) = parse_clock_packet(&packet_buf) else {
+                        rejected = rejected.wrapping_add(1);
+                        let why = if packet_buf[PACKET_MIN_INDEX] > 99 {
+                            "minutes > 99"
+                        } else {
+                            "seconds > 59"
+                        };
+                        let mut hex = [0u8; 17];
+                        let n = write_hex(&packet_buf, &mut hex);
+                        log::warn!(
+                            "uart: rejected frame {} ({})",
+                            core::str::from_utf8(&hex[..n]).unwrap_or("?"),
+                            why
+                        );
                         continue;
                     };
+                    ok_frames = ok_frames.wrapping_add(1);
+                    window_frames = window_frames.wrapping_add(1);
                     let mut s = scoreboard.0.lock().await;
                     s.set_clock(minutes, seconds);
                     let running = s.running;
@@ -1184,6 +1300,7 @@ async fn read_serial(
                 }
             }
             Err(e) => {
+                errors = errors.wrapping_add(1);
                 log::warn!("uart: {:?}", e);
                 buf_idx = 0;
             }
@@ -1309,7 +1426,26 @@ async fn main(spawner: embassy_executor::Spawner) {
     #[cfg(not(feature = "usb-log"))]
     defmt_log::init();
 
+    // Why did we boot? Watchdog timeout/forced reset, power-on, RUN pin, or a
+    // software/debugger PSM restart (OTA soft reset, probe-rs reset).
     let mut wdg = Watchdog::new(p.WATCHDOG);
+    let reset_reason = match wdg.reset_reason() {
+        Some(embassy_rp::watchdog::ResetReason::TimedOut) => "watchdog timeout",
+        Some(embassy_rp::watchdog::ResetReason::Forced) => "watchdog forced",
+        None => {
+            let cr = embassy_rp::pac::VREG_AND_CHIP_RESET.chip_reset().read();
+            if cr.had_por() {
+                "power-on"
+            } else if cr.had_run() {
+                "RUN pin"
+            } else if cr.had_psm_restart() {
+                "PSM restart (software or debugger)"
+            } else {
+                "unknown"
+            }
+        }
+    };
+
     // Override leftover bootloader WD (embassy example does this too).
     wdg.pause_on_debug(true);
     wdg.start(Duration::from_secs(8));
@@ -1341,6 +1477,9 @@ async fn main(spawner: embassy_executor::Spawner) {
         cfg!(feature = "ota"),
         PORTAL_URL
     );
+    log::info!("boot: reset reason: {}", reset_reason);
+    #[cfg(feature = "ota")]
+    ota::log_boot_state(flash);
 
     let fw = cyw43::aligned_bytes!("../cyw43-firmware/43439A0.bin");
     let clm = include_bytes!("../cyw43-firmware/43439A0_clm.bin");
