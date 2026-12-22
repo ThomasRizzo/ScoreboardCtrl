@@ -61,7 +61,7 @@ use portable_atomic::{AtomicBool, AtomicU32, Ordering};
 use scoreboard_ctrl::decode::start_stop_pulse_needed;
 use scoreboard_ctrl::decode::{clock_is_running, resolve_pending_running, STOPPED_AFTER_MS};
 #[cfg(not(feature = "simulate"))]
-use scoreboard_ctrl::decode::{parse_clock_packet, write_hex, PACKET_LEN, PACKET_SOF};
+use scoreboard_ctrl::decode::{write_hex, ClockFramer, Push, PACKET_LEN};
 
 git_testament_macros!(fw);
 
@@ -1110,8 +1110,7 @@ async fn read_serial(
     // full, so a larger buffer would hold finished frames until it filled.
     // The RX FIFO covers the gap between reads at 38400.
     let mut dma_buf = [0u8; 1];
-    let mut packet_buf = [0u8; PACKET_LEN];
-    let mut buf_idx = 0usize;
+    let mut framer = ClockFramer::new();
     let mut last_logged = [0u8; PACKET_LEN];
     let mut have_logged = false;
     let mut last_raw = Instant::now();
@@ -1132,8 +1131,10 @@ async fn read_serial(
                     );
                 }
                 for &byte in dma_buf.iter() {
-                    if buf_idx == 0 {
-                        if byte != PACKET_SOF {
+                    let (packet_buf, clock) = match framer.push(byte) {
+                        Push::Partial => continue,
+                        Push::Frame(pkt, clock) => (pkt, clock),
+                        Push::Skip => {
                             skip[skip_n] = byte;
                             skip_n += 1;
                             if skip_n == skip.len() {
@@ -1147,17 +1148,8 @@ async fn read_serial(
                             }
                             continue;
                         }
-                        packet_buf[0] = byte;
-                        buf_idx = 1;
-                        continue;
-                    }
-                    packet_buf[buf_idx] = byte;
-                    buf_idx += 1;
-                    if buf_idx < PACKET_LEN {
-                        continue;
-                    }
-                    buf_idx = 0;
-                    let Some((minutes, seconds)) = parse_clock_packet(&packet_buf) else {
+                    };
+                    let Some((minutes, seconds)) = clock else {
                         continue;
                     };
                     let mut s = scoreboard.0.lock().await;
@@ -1184,7 +1176,7 @@ async fn read_serial(
             }
             Err(e) => {
                 log::warn!("UART {:?}", e);
-                buf_idx = 0;
+                framer.reset();
             }
         }
     }
