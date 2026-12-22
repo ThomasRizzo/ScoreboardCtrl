@@ -57,21 +57,29 @@
             margin-bottom: 8px;
         }
         .url-hint a { color: #ffb000; font-weight: 700; text-decoration: none; }
+        /* Icon-only refresh, pinned to the upper right over the page padding. */
         .refresh-link {
-            display: block;
-            text-align: center;
-            font-size: 14px;
-            font-weight: 700;
+            position: fixed;
+            top: calc(6px + env(safe-area-inset-top, 0px));
+            right: calc(6px + env(safe-area-inset-right, 0px));
+            z-index: 10;
+            width: 44px;
+            height: 44px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
             color: #d4a84b;
-            background: #2a2a30;
+            background: rgba(42, 42, 48, 0.85);
             border: 1px solid #3a3a22;
-            border-radius: 8px;
-            padding: 10px;
-            margin-bottom: 8px;
+            border-radius: 50%;
             text-decoration: none;
-            text-transform: uppercase;
-            letter-spacing: 1px;
+            -webkit-tap-highlight-color: transparent;
+            touch-action: manipulation;
         }
+        .refresh-link:active { opacity: 0.75; }
+        .refresh-link svg { width: 24px; height: 24px; display: block; }
+        .refresh-link.spinning svg { animation: refresh-spin 600ms linear infinite; }
+        @keyframes refresh-spin { to { transform: rotate(360deg); } }
         .timer-section, .timer-set-section {
             background: #050506;
             border-radius: 10px;
@@ -250,6 +258,12 @@
     </style>
 </head>
 <body>
+    <a class="refresh-link" id="btnRefresh" href="http://192.168.0.1/" aria-label="Refresh" title="Refresh">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M20 12a8 8 0 1 1-2.34-5.66"/>
+            <path d="M20 4v5h-5"/>
+        </svg>
+    </a>
     <div class="container">
         <h1>Scoreboard</h1>
         <p class="url-hint">
@@ -257,7 +271,6 @@
             ·
             <a href="http://scoreboard.local/" target="_blank" rel="noopener">scoreboard.local</a>
         </p>
-        <a class="refresh-link" href="http://192.168.0.1/">Refresh</a>
         <div class="badge" id="modeBadge">connecting…</div>
 
         <div class="timer-section">
@@ -387,6 +400,10 @@
         }
 
         document.addEventListener('pointerdown', unlockAudio, { passive: true });
+
+        document.getElementById('btnRefresh').addEventListener('click', (e) => {
+            e.currentTarget.classList.add('spinning');
+        });
 
         function pad(n) { return String(n).padStart(2, '0'); }
         function fmt(min, sec) { return pad(min) + ':' + pad(sec); }

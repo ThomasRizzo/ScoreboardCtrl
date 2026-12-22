@@ -31,7 +31,7 @@ Do not use GP1 as a blinky: that pin is the start/stop pulse. GP0 is unused.
 - If the event stream is refused with 503 (4 streams already open) or drops, the page polls `/api/status` and retries the stream after 3–5 s, with jitter. It closes the stream while the page is hidden and reconnects when the page is visible again
 - iOS captive-portal sheet usually opens the UI on join
 - Android often will not pop a sign-in sheet; type `http://192.168.0.1` (include `http://`)
-- **Refresh** reloads `http://192.168.0.1/`
+- The circular-arrow **Refresh** icon in the upper right corner reloads `http://192.168.0.1/` and spins briefly when tapped
 
 ## Watchdog
 
