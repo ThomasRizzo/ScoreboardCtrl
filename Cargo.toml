@@ -1,6 +1,6 @@
 [package]
 name = "ScoreboardCtrl"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 # uart-test is a [[bin]] at examples/uart-test.rs; don't also pick it up as an example
 # (examples don't get build.rs rustc-link-arg-bins).

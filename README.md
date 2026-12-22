@@ -203,7 +203,7 @@ Unknown GETs (captive-portal probes such as `/generate_204`) 302 to `http://192.
 `GET /api/status` example:
 
 ```json
-{"time":"07:30","running":false,"home":0,"away":0,"led":false,"sim":false,"ver":"0.5.0","git":"abc1234","date":"2026-09-10","age_ms":120}
+{"time":"07:30","running":false,"home":0,"away":0,"led":false,"sim":false,"ver":"0.6.0","git":"abc1234","date":"2026-09-10","age_ms":120}
 ```
 
 The phone keeps a `GET /api/events` stream so the clock digit updates when the UART frame (or the simulate tick) changes MM:SS. The same event carries scores, running, and the LED. While the stream is down, the page polls `GET /api/status` every 350 ms. The path is drawn in [`docs/architecture.html`](docs/architecture.html).
