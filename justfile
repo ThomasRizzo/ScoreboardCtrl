@@ -64,6 +64,10 @@ doctor:
     @echo "ota url:   {{ ota_url }}"
     @echo "workspace: just recipes are hardware (no simulate); add -sim. just program-ota / --features ota for embassy-boot"
 
+# Serve the web UI on this computer with a simulated scoreboard, then open it in the browser
+emulate *args:
+    python3 scripts/emulator.py --open {{ args }}
+
 # Type-check hardware firmware (UART + GPIO, no sim clock)
 check:
     cargo check --no-default-features

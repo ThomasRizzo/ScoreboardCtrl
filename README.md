@@ -208,6 +208,22 @@ Unknown GETs (captive-portal probes such as `/generate_204`) 302 to `http://192.
 
 The phone keeps a `GET /api/events` stream so the clock digit updates when the UART frame (or the simulate tick) changes MM:SS. The same event carries scores, running, and the LED. While the stream is down, the page polls `GET /api/status` every 350 ms. The path is drawn in [`docs/architecture.html`](docs/architecture.html).
 
+## Host emulator
+
+```
+just emulate                                   # http://127.0.0.1:8080/, opens your browser
+just emulate --no-open                         # same, without opening a browser
+just emulate --port 9000 --host 0.0.0.0
+just emulate --html /tmp/other-branch-index.html   # serve a page from another branch
+python3 scripts/emulator.py --max-streams 4    # run it directly
+```
+
+`scripts/emulator.py` serves the web page from this computer with a simulated scoreboard, so you can try UI changes without a Pico. It uses only the Python 3 standard library.
+
+It behaves like the firmware's simulate build: the clock starts at 07:30, counts down once a second while running, and stops at 00:00. Scores, the LED, `/api/events` (with the 10 s keepalive), and the 4-stream limit with `503 busy` all match the firmware. It reads `index.html` fresh on every request, so edits show up after a reload. Each control action is logged to stdout. `POST /api/ota` returns `501`, because the emulator has no flash.
+
+`just emulate` passes `--open`, which opens the page in your default browser once the server is listening. It skips opening the browser when `--no-open` is given, or when `DISPLAY` and `WAYLAND_DISPLAY` are both empty, so it also works headless on a build server.
+
 ## Layout
 
 - `src/main.rs` — Embassy tasks, GPIO/LED, HTTP routes
