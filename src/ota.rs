@@ -32,8 +32,6 @@ use picoserve::{
 };
 use portable_atomic::{AtomicBool, Ordering};
 
-use crate::ap_log;
-
 pub const FLASH_SIZE: usize = 2 * 1024 * 1024;
 /// ACTIVE partition from memory.x — max OTA payload.
 pub const ACTIVE_CAPACITY: usize = 896 * 1024;
@@ -54,18 +52,37 @@ pub fn reset_pending() -> bool {
     OTA_RESET.load(Ordering::Relaxed)
 }
 
+/// Log the embassy-boot state the bootloader left for this image, before
+/// `mark_booted` commits it: `Swap` = trial boot of a new image, `Revert` = the
+/// previous trial failed and the old image was restored, `Boot` = normal boot.
+pub fn log_boot_state(flash: SharedFlash) {
+    let mut aligned = AlignedBuffer([0; WRITE_SIZE]);
+    let config = FirmwareUpdaterConfig::from_linkerfile_blocking(flash, flash);
+    let mut updater = BlockingFirmwareUpdater::new(config, &mut aligned.0);
+    match updater.get_state() {
+        Ok(state) => {
+            let what = match state {
+                embassy_boot_rp::State::Boot => "normal boot",
+                embassy_boot_rp::State::Swap => "trial boot of new image",
+                embassy_boot_rp::State::Revert => "rolled back to previous image",
+                embassy_boot_rp::State::DfuDetach => "dfu detach",
+            };
+            log::info!("boot: embassy-boot state {:?} ({})", state, what);
+        }
+        Err(e) => log::warn!("boot: embassy-boot state read failed {:?}", e),
+    }
+}
+
 pub fn mark_booted(flash: SharedFlash) {
     let mut aligned = AlignedBuffer([0; WRITE_SIZE]);
     let config = FirmwareUpdaterConfig::from_linkerfile_blocking(flash, flash);
     let mut updater = BlockingFirmwareUpdater::new(config, &mut aligned.0);
     match updater.mark_booted() {
         Ok(()) => {
-            log::info!("embassy-boot: mark_booted ok");
-            ap_log::emit(format_args!("boot: mark_booted ok"));
+            log::info!("ota: mark_booted ok (image committed)");
         }
         Err(e) => {
-            log::warn!("embassy-boot: mark_booted {:?}", e);
-            ap_log::emit(format_args!("boot: mark_booted err"));
+            log::warn!("ota: mark_booted failed {:?}", e);
             let _ = e;
         }
     }
@@ -136,13 +153,22 @@ impl RequestHandlerService for OtaService {
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
         {
-            ap_log::emit(format_args!("OTA rejected: busy"));
+            log::warn!("ota: rejected, another upload is in progress");
             return OtaReply::Busy
                 .write_to(request.body_connection.finalize().await?, response_writer)
                 .await;
         }
 
         let result = self.run_ota(&mut request).await;
+        match &result {
+            Ok(()) => {}
+            Err(OtaError::BadRequest(m)) => log::warn!("ota: rejected: {}", m.trim_end()),
+            Err(OtaError::TooLarge) => {
+                log::warn!("ota: rejected: image larger than {} bytes", ACTIVE_CAPACITY)
+            }
+            Err(OtaError::Truncated) => log::warn!("ota: rejected: truncated upload"),
+            Err(OtaError::Flash) | Err(OtaError::Io) => {}
+        }
         OTA_BUSY.store(false, Ordering::Release);
 
         let reply = match result {
@@ -181,8 +207,7 @@ impl OtaService {
             return Err(OtaError::TooLarge);
         }
 
-        ap_log::emit(format_args!("OTA start {} bytes", content_len));
-        log::info!("OTA start {} bytes", content_len);
+        log::info!("ota: start {} bytes", content_len);
 
         let mut aligned = AlignedBuffer([0; WRITE_SIZE]);
         let config = FirmwareUpdaterConfig::from_linkerfile_blocking(self.flash, self.flash);
@@ -200,8 +225,7 @@ impl OtaService {
                 let want = core::cmp::min(chunk.len(), content_len - offset);
                 match read_exact_or_eof(&mut body, &mut chunk[..want]).await {
                     Ok(0) => {
-                        ap_log::emit(format_args!("OTA truncated at {}/{}", offset, content_len));
-                        log::warn!("OTA truncated at {}/{}", offset, content_len);
+                        log::warn!("ota: truncated at {}/{} bytes", offset, content_len);
                         return Err(OtaError::Truncated);
                     }
                     Ok(n) => {
@@ -219,15 +243,14 @@ impl OtaService {
                         if offset - last_log >= 32 * 1024 || offset == content_len {
                             last_log = offset;
                             let pct = (offset as u64 * 100 / content_len as u64) as u32;
-                            ap_log::emit(format_args!("OTA {}/{} ({}%)", offset, content_len, pct));
-                            log::info!("OTA {}/{} ({}%)", offset, content_len, pct);
+                            log::debug!("ota: {}/{} bytes ({}%)", offset, content_len, pct);
                         }
 
                         // Let other tasks (watchdog feeder, net) run.
                         Timer::after_millis(1).await;
                     }
                     Err(()) => {
-                        ap_log::emit(format_args!("OTA read error at {}", offset));
+                        log::warn!("ota: read error at {}/{} bytes", offset, content_len);
                         return Err(OtaError::Io);
                     }
                 }
@@ -245,8 +268,10 @@ impl OtaService {
             return Err(OtaError::Flash);
         }
 
-        ap_log::emit(format_args!("OTA mark_updated ok; resetting"));
-        log::info!("OTA complete, soft reset pending");
+        log::info!(
+            "ota: {} bytes written, mark_updated ok; soft reset pending",
+            offset
+        );
         let _ = progress;
         Ok(())
     }
@@ -265,6 +290,5 @@ async fn read_exact_or_eof<R: Read>(reader: &mut R, buf: &mut [u8]) -> Result<us
 }
 
 fn log_fw_err(what: &str) {
-    log::error!("OTA {} failed", what);
-    ap_log::emit(format_args!("OTA {} failed", what));
+    log::error!("ota: {} failed", what);
 }

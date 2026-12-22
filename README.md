@@ -8,6 +8,8 @@ Join **Scoreboard**, then open **`http://192.168.0.1/`**. That IP always stays o
 
 Default period clock is **7:30** (polo).
 
+![Phone UI with Buzzer and Foul buttons](docs/web-ui.png)
+
 ## Modes
 
 | Build | What it does |
@@ -23,9 +25,26 @@ Do not use GP1 as a blinky: that pin is the start/stop pulse. GP0 is unused.
 
 - Compact two-column home/away scores, timer, set-clock; **Dev** reveals onboard LED and OTA file upload
 - Optimistic +/- so taps feel instant; 280 ms lockout so one tap is +1
+- Set-clock presets **6:00** and **7:30** fill the minutes/seconds fields and set the clock
+- **Reset** (clock) and **Reset score** need a press-and-hold of 700 ms. A fill sweeps across the button while it is held; lifting early or sliding more than 10 px cancels. A short tap only changes the label to "Hold to reset" for about 1 s
+- **Buzzer** (bottom row) pulses AUX (GP13), as before. **Foul**, beside it, plays a loud referee whistle on the phone: a real recording, embedded as a 5 KB mono MP3 (CC0; WHISTLE_SOURCE = 'synth' in index.html switches to a synthesized fallback), stops the clock, and sounds the buzzer: the page sends `/api/ctrl/stop`, then `/api/ctrl/aux`. Stop only acts on a running clock, so Foul on a stopped clock does not start it
+- If the event stream is refused with 503 (4 streams already open) or drops, the page polls `/api/status` and retries the stream after 3–5 s, with jitter. It closes the stream while the page is hidden and reconnects when the page is visible again
 - iOS captive-portal sheet usually opens the UI on join
 - Android often will not pop a sign-in sheet; type `http://192.168.0.1` (include `http://`)
-- **Refresh** reloads `http://192.168.0.1/`
+- The circular-arrow **Refresh** icon, inset in the panel's upper right corner, reloads `http://192.168.0.1/` and spins briefly when tapped
+
+## Watchdog
+
+The hardware watchdog is 8 s. `watchdog_task` feeds it once a second only while every required task has checked in within the last 5 s. If a required task stops checking in, the feeder logs `watchdog: stale <task>, letting the watchdog reset` and stops feeding, and the hardware watchdog resets the Pico about 8 s after the last feed. The next boot logs `watchdog timeout` as the reset reason.
+
+| Required check-in | How it keeps checking in |
+|---|---|
+| `board_task` | Each loop. Its idle wait for a command times out after 500 ms. |
+| `heartbeat_task` | Each loop, about once a second. |
+| `read_serial` (hardware) | Each loop. The UART read times out after 1 s, so a silent or switched-off scoreboard still checks in. |
+| `timer_task` (simulate) | Each loop, once a second. |
+
+`wifi_task`, `net_task`, the HTTP workers, and DHCP/DNS/mDNS are not checked: they block while idle, so requiring them would cause false resets. Check-ins start at boot time, so a task that has not run yet is not stale. OTA flash writes feed the watchdog themselves, so an upload does not trip it.
 
 ## Limits
 
@@ -67,7 +86,7 @@ Do not use GP1 as a blinky: that pin is the start/stop pulse. GP0 is unused.
 | SWD / Pico Debug Probe | defmt RTT (`just program`, `just attach-ota`) |
 | Onboard LED | CYW43 gpio 0 (not GP0); UI under **Dev** |
 
-SK2229R packet (6 bytes, UART 38400): `60 | chk | unk0 | minutes | seconds | unk1`. Minutes and seconds are raw binary. Frames start with `0x60`; minutes ≤ 99 / seconds ≤ 59. `chk` / `unk0` / `unk1` are still being reverse-engineered. Hardware builds dump every UART1 byte as hex on the log facade (defmt RTT, or USB CDC with `--features usb-log`) so unused fields (shot clock, CRC) and any other traffic are visible. The SK2229R’s own buttons can change time and start/stop at any time. Hardware `time` and `running` follow UART only: stopped if MM:SS is `00:00` or unchanged for ≥2 s; otherwise running. Start/stop GPIO is a toggle and is pulsed only when that UART flag (or a pending desired state from a recent pulse) disagrees with the request — it does not write `running`. Duplicate `/start` or `/stop` before UART confirms (next tick, or up to 2 s freeze) does not pulse again. Hardware `/api/timer/set` stops a running clock before min/sec pulses so the several-second GPIO train cannot race the countdown. Scores are 0–99 and exist only on the Pico (UART does not carry home/away; a score change on the board cannot be mirrored).
+SK2229R packet (6 bytes, UART 38400): `60 | chk | unk0 | minutes | seconds | unk1`. Minutes and seconds are raw binary. Frames start with `0x60`; minutes ≤ 99 / seconds ≤ 59. `chk` / `unk0` / `unk1` are still being reverse-engineered. At `DEFMT_LOG=debug`, hardware builds dump UART1 bytes as hex on the log facade (defmt RTT, or USB CDC with `--features usb-log`) so unused fields (shot clock, CRC) and any other traffic are visible. The SK2229R’s own buttons can change time and start/stop at any time. Hardware `time` and `running` follow UART only: stopped if MM:SS is `00:00` or unchanged for ≥2 s; otherwise running. Start/stop GPIO is a toggle and is pulsed only when that UART flag (or a pending desired state from a recent pulse) disagrees with the request — it does not write `running`. Duplicate `/start` or `/stop` before UART confirms (next tick, or up to 2 s freeze) does not pulse again. Hardware `/api/timer/set` stops a running clock before min/sec pulses so the several-second GPIO train cannot race the countdown. Scores are 0–99 and exist only on the Pico (UART does not carry home/away; a score change on the board cannot be mirrored).
 
 The AP is open (no password). Anyone on **Scoreboard** can change the clock and scores.
 
@@ -208,6 +227,63 @@ Unknown GETs (captive-portal probes such as `/generate_204`) 302 to `http://192.
 
 The phone keeps a `GET /api/events` stream so the clock digit updates when the UART frame (or the simulate tick) changes MM:SS. The same event carries scores, running, and the LED. While the stream is down, the page polls `GET /api/status` every 350 ms. The path is drawn in [`docs/architecture.html`](docs/architecture.html).
 
+## Debugging with the probe
+
+Probe logs go over defmt RTT. Attach with the Pico Debug Probe:
+
+```
+just program-ota          # flash bootloader + ACTIVE app, reset, attach
+just attach-ota           # attach to the running app, no flash
+probe-rs reset --chip RP2040 --probe 2e8a:000c && just attach-ota   # recapture boot
+just attach-bootloader    # bootloader logs, for a failed jump
+```
+
+**Log level.** `DEFMT_LOG` is set at compile time. Every probe recipe defaults to `info`. To see more, build and flash with `DEFMT_LOG=debug just program-ota` (or `trace`). For an OTA image, use `DEFMT_LOG=debug just release-ota`. The level is baked into the image, so attaching with a different `DEFMT_LOG` doesn't change anything unless you rebuild. At `debug` the cyw43 driver's own debug and trace lines are dropped so the log stays readable. A panic prints its message and location over defmt (`panic-probe` with `print-defmt`).
+
+**Prefixes.** Each line starts with its subsystem:
+
+| Prefix | What it covers | Level |
+|---|---|---|
+| `boot:` | version, git hash, date, `fw=hardware/simulate`, `ota=`, reset reason, embassy-boot state (`Boot` normal, `Swap` trial boot of a new image, `Revert` rolled back) | info |
+| `wifi:` | AP up | info (init steps at debug) |
+| `dhcp:` | DHCP OFFER/ACK/NAK per phone, the closest thing to station join | info |
+| `dns:` `mdns:` `net:` | name lookups, socket binds | debug |
+| `http:` | worker connect/disconnect with live worker count, each request except `/api/status` | debug |
+| `sse:` | `open n/4`, `close n/4`, `rejected 503 busy` | info / warn |
+| `uart:` | start line, rejected frames with the reason, errors, 10 s summary | info / warn |
+| `uart:` | raw bytes, skipped bytes, each changed frame, valid frames held for jump confirmation | debug |
+| `gpio:` | LED, score pulses, reset, aux/buzzer, start/stop pulse decision | info |
+| `timer:` | set requested time, starting UART time, pulse deltas, done line with pulses per direction and UART readback | info |
+| `clock:` | clock unchanged for 2 s, so marked stopped | info |
+| `ota:` | upload start, bytes written, `mark_updated`, soft reset, `mark_booted`, rejections and errors | info / warn / error |
+
+**UART summary.** Every 10 s, if bytes are arriving:
+
+```
+uart: summary ok=250 rejected=0 skipped=0 errors=0 interval_ms last=40 min=38 max=43
+```
+
+- `ok`, `rejected`, `skipped` and `errors` are totals since boot. `skipped` counts bytes seen while hunting for a `0x60` start byte. `rejected` counts frames that failed the range check; the framer rescans them for a later start byte. A valid frame held until the next frame confirms a time jump is not a reject.
+- `interval_ms last/min/max` is the gap between consecutive good frames: the most recent gap, and the smallest and largest gap in that 10 s window. The UART is read one byte at a time, so each frame is timed as soon as its last byte arrives. This is how to measure the scoreboard's frame rate and jitter. The min and max reset every window; all three read 0 until two good frames have arrived.
+
+At the default `info` level, a running clock logs nothing per frame. Raise to `debug` to see each changed frame.
+
+## Host emulator
+
+```
+just emulate                                   # http://127.0.0.1:8080/, opens your browser
+just emulate --no-open                         # same, without opening a browser
+just emulate --port 9000 --host 0.0.0.0
+just emulate --html /tmp/other-branch-index.html   # serve a page from another branch
+python3 scripts/emulator.py --max-streams 4    # run it directly
+```
+
+`scripts/emulator.py` serves the web page from this computer with a simulated scoreboard, so you can try UI changes without a Pico. It uses only the Python 3 standard library.
+
+It behaves like the firmware's simulate build: the clock starts at 07:30, counts down once a second while running, and stops at 00:00. Scores, the LED, `/api/events` (with the 10 s keepalive), and the 4-stream limit with `503 busy` all match the firmware. It reads `index.html` fresh on every request, so edits show up after a reload. Each control action is logged to stdout. `POST /api/ota` returns `501`, because the emulator has no flash.
+
+`just emulate` passes `--open`, which opens the page in your default browser once the server is listening. It skips opening the browser when `--no-open` is given, or when `DISPLAY` and `WAYLAND_DISPLAY` are both empty, so it also works headless on a build server.
+
 ## Layout
 
 - `src/main.rs` — Embassy tasks, GPIO/LED, HTTP routes
@@ -218,11 +294,11 @@ The phone keeps a `GET /api/events` stream so the clock digit updates when the U
 - `memory-standalone.x` — whole-flash map for `just program` (no bootloader)
 - `src/net_services.rs` — DHCP, DNS hijack, mDNS (`scoreboard.local` / `sb.local`)
 - `src/ap_log.rs` — AP/captive trace via `log`
-- `src/lib.rs` / `src/decode.rs` / `src/net_proto.rs` — host-tested clock decode and DHCP/DNS helpers
+- `src/lib.rs` / `src/decode.rs` / `src/net_proto.rs` / `src/watchdog.rs` — host-tested clock decode, DHCP/DNS helpers, and the watchdog stale check
 - `index.html` — phone UI (compiled into the firmware)
 - `docs/architecture.html` — tasks and the clock/event flow
 - `justfile` — setup, flash, OTA, probe-rs
-- `scripts/` — probe udev rules, UF2 merge
+- `scripts/` — probe udev rules, UF2 merge, host emulator (`emulator.py`)
 - `cyw43-firmware/` — CYW43439 firmware + Pico W NVRAM
 
 ## Network
@@ -239,4 +315,4 @@ Pico is `192.168.0.1/24`. DHCP hands out `.10`–`.17`, DNS and gateway point at
 
 ## Release builds (CI)
 
-`.github/workflows/release-ota.yml` builds the bootloader and OTA images (`just ota-artifact`, `just ota-artifact-sim`) and publishes `scoreboard-ctrl-ota.bin` (hardware), `scoreboard-ctrl-ota-sim.bin`, UF2/ELF files and `SHA256SUMS`. Push a `v*` tag to attach them to a GitHub Release; run it manually (workflow_dispatch) to get them as a workflow artifact only.
+`.github/workflows/release-ota.yml` builds the bootloader and OTA images (`just ota-artifact`, `just ota-artifact-sim`) and publishes `scoreboard-ctrl-ota.bin` (hardware), `scoreboard-ctrl-ota-sim.bin`, UF2/ELF files and `SHA256SUMS`. It runs on every push to `main` and on `v*` tags, and both create a GitHub Release (tagged `main-<version>-<sha>` for main, so merging to main publishes an OTA release). Run it manually (workflow_dispatch) to get the files as a workflow artifact only.

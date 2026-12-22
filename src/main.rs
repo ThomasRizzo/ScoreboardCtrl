@@ -8,6 +8,7 @@ mod defmt_log;
 mod net_services;
 #[cfg(feature = "ota")]
 mod ota;
+mod watchdog;
 
 use defmt_rtt as _;
 use panic_probe as _;
@@ -39,7 +40,7 @@ use embassy_sync::{
     mutex::Mutex,
     watch::Watch,
 };
-use embassy_time::{Duration, Instant, Timer};
+use embassy_time::{with_timeout, Duration, Instant, Timer};
 #[cfg(feature = "usb-log")]
 use embassy_usb_logger::ReceiverHandler;
 use git_testament::git_testament_macros;
@@ -61,7 +62,9 @@ use portable_atomic::{AtomicBool, AtomicU32, Ordering};
 use scoreboard_ctrl::decode::start_stop_pulse_needed;
 use scoreboard_ctrl::decode::{clock_is_running, resolve_pending_running, STOPPED_AFTER_MS};
 #[cfg(not(feature = "simulate"))]
-use scoreboard_ctrl::decode::{parse_clock_packet, write_hex, PACKET_LEN, PACKET_SOF};
+use scoreboard_ctrl::decode::{
+    parse_clock_packet, write_hex, ClockFramer, Push, PACKET_LEN, PACKET_MIN_INDEX,
+};
 
 git_testament_macros!(fw);
 
@@ -109,6 +112,8 @@ const APPLE_SUCCESS: &str = "<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Succ
 static SERVED_UI: AtomicBool = AtomicBool::new(false);
 static LAST_UI_MS: AtomicU32 = AtomicU32::new(0);
 static HTTP_LIVE: portable_atomic::AtomicU8 = portable_atomic::AtomicU8::new(0);
+/// Open `/api/events` streams, for the sse: open/close lines.
+static SSE_LIVE: portable_atomic::AtomicU8 = portable_atomic::AtomicU8::new(0);
 
 /// After this, a new phone's Apple captive probe is 302'd again.
 const UI_CAPTIVE_MS: u32 = 90_000;
@@ -325,15 +330,15 @@ fn log_http(parts: &picoserve::request::RequestParts<'_>, action: &str) {
     if path.starts_with("/api/status") {
         return;
     }
-    ap_log::emit(format_args!(
-        "HTTP {} {} host={} ua={} served={} -> {}",
+    log::debug!(
+        "http: {} {} host={} ua={} served={} -> {}",
         parts.method(),
         path,
         hdr(parts, "Host"),
         ua_tag(hdr(parts, "User-Agent")),
         SERVED_UI.load(Ordering::Relaxed) as u8,
         action
-    ));
+    );
 }
 
 impl picoserve::routing::RequestHandlerService for MarkUi {
@@ -659,7 +664,11 @@ impl picoserve::routing::RequestHandlerService for EventsService {
         log_http(&request.parts, "events");
         let connection = request.body_connection.finalize().await?;
         let Some(rx) = EVENTS.receiver() else {
-            ap_log::emit(format_args!("events busy"));
+            log::warn!(
+                "sse: rejected 503 busy, {}/{} streams open",
+                MAX_EVENT_STREAMS,
+                MAX_EVENT_STREAMS
+            );
             return (
                 StatusCode::SERVICE_UNAVAILABLE,
                 ("Cache-Control", "no-store"),
@@ -668,6 +677,8 @@ impl picoserve::routing::RequestHandlerService for EventsService {
                 .write_to(connection, response_writer)
                 .await;
         };
+        let live = SSE_LIVE.fetch_add(1, Ordering::Relaxed).saturating_add(1);
+        log::info!("sse: open {}/{}", live, MAX_EVENT_STREAMS);
         EventStream(StatusEvents {
             scoreboard: self.scoreboard,
             rx,
@@ -680,6 +691,14 @@ impl picoserve::routing::RequestHandlerService for EventsService {
 struct StatusEvents {
     scoreboard: SharedScoreboard,
     rx: embassy_sync::watch::Receiver<'static, Cs, (), MAX_EVENT_STREAMS>,
+}
+
+/// Runs when the stream ends: client gone, write timeout, or socket timeout.
+impl Drop for StatusEvents {
+    fn drop(&mut self) {
+        let live = SSE_LIVE.fetch_sub(1, Ordering::Relaxed).saturating_sub(1);
+        log::info!("sse: close {}/{}", live, MAX_EVENT_STREAMS);
+    }
 }
 
 impl StatusEvents {
@@ -768,16 +787,75 @@ async fn blink_onboard(control: SharedControl, hold_led: bool) {
     control.0.lock().await.gpio_set(0, false).await;
 }
 
+// Check-in watchdog. Each required task stamps its own millisecond counter
+// every loop. `watchdog_task` feeds the 8 s hardware watchdog once a second
+// only while every required stamp is newer than WATCHDOG_DEADLINE_MS;
+// otherwise it stops feeding and the hardware watchdog resets the chip.
+// Required tasks are the ones whose loops are bounded: `board_task` and
+// `read_serial` (hardware) wait on a channel / UART read that can be idle for
+// a long time, so those waits have timeouts and still stamp. `heartbeat_task`
+// loops about once a second, `timer_task` (simulate) once a second.
+// Not required: `wifi_task` / `net_task` (driver runners with no loop of
+// ours), the `web_task` pool (blocks on accept when idle, or holds an SSE
+// stream), and DHCP/DNS/mDNS (block on recv). Stamps start at boot time so a
+// task that has not run yet is not stale. OTA flash writes feed the watchdog
+// themselves (ota.rs), so an upload cannot trip it.
+const WATCHDOG_DEADLINE_MS: u32 = 5_000;
+
+static CHECKIN_BOARD: portable_atomic::AtomicU32 = portable_atomic::AtomicU32::new(0);
+static CHECKIN_HEARTBEAT: portable_atomic::AtomicU32 = portable_atomic::AtomicU32::new(0);
+#[cfg(not(feature = "simulate"))]
+static CHECKIN_SERIAL: portable_atomic::AtomicU32 = portable_atomic::AtomicU32::new(0);
+#[cfg(feature = "simulate")]
+static CHECKIN_TIMER: portable_atomic::AtomicU32 = portable_atomic::AtomicU32::new(0);
+
+fn now_ms() -> u32 {
+    Instant::now().as_millis() as u32
+}
+
+fn check_in(slot: &portable_atomic::AtomicU32) {
+    slot.store(now_ms(), Ordering::Relaxed);
+}
+
+/// Call once at boot, before the tasks are spawned.
+fn checkins_init() {
+    check_in(&CHECKIN_BOARD);
+    check_in(&CHECKIN_HEARTBEAT);
+    #[cfg(not(feature = "simulate"))]
+    check_in(&CHECKIN_SERIAL);
+    #[cfg(feature = "simulate")]
+    check_in(&CHECKIN_TIMER);
+}
+
+/// Name of the first required task that has not checked in within the deadline.
+fn stale_task(now: u32) -> Option<&'static str> {
+    let required: [(&'static str, &portable_atomic::AtomicU32); 3] = [
+        ("board_task", &CHECKIN_BOARD),
+        ("heartbeat_task", &CHECKIN_HEARTBEAT),
+        #[cfg(not(feature = "simulate"))]
+        ("read_serial", &CHECKIN_SERIAL),
+        #[cfg(feature = "simulate")]
+        ("timer_task", &CHECKIN_TIMER),
+    ];
+    required
+        .iter()
+        .find(|(_, slot)| {
+            watchdog::is_stale(now, slot.load(Ordering::Relaxed), WATCHDOG_DEADLINE_MS)
+        })
+        .map(|(name, _)| *name)
+}
+
 /// Pico W onboard LED (CYW43 GPIO 0). Solid if the UI turned it on; otherwise a 1 Hz heartbeat.
 #[embassy_executor::task]
 async fn heartbeat_task(control: SharedControl, scoreboard: SharedScoreboard) -> ! {
     loop {
+        check_in(&CHECKIN_HEARTBEAT);
         let hold = {
             let mut s = scoreboard.0.lock().await;
             let was = s.running;
             s.refresh_running();
             if was && !s.running {
-                log::info!("clock frozen -> stopped");
+                log::info!("clock: unchanged >=2 s -> stopped");
             }
             s.led
         };
@@ -806,13 +884,36 @@ async fn board_task(
     let mut pending_away_dec = 0u16;
     let mut pending_min: i16 = 0;
     let mut pending_sec: i16 = 0;
+    // Hardware set-timer in progress: requested time, and pulses sent per direction
+    // [min+, min-, sec+, sec-]. Logged with the UART readback when the train ends.
+    #[cfg(not(feature = "simulate"))]
+    let mut set_log: Option<(u8, u8, [u16; 4])> = None;
     loop {
+        check_in(&CHECKIN_BOARD);
+        #[cfg(not(feature = "simulate"))]
+        if pending_min == 0 && pending_sec == 0 {
+            if let Some((rm, rs, p)) = set_log.take() {
+                // UART confirms a pulse on its next frame, so this readback can
+                // lag the last pulse by one frame interval.
+                let s = scoreboard.0.lock().await;
+                log::info!(
+                    "timer: set {:02}:{:02} done pulses min+{} min-{} sec+{} sec-{} uart readback {:02}:{:02}",
+                    rm, rs, p[0], p[1], p[2], p[3], s.minutes, s.seconds
+                );
+            }
+        }
+
         let has_pending =
             pending_home_dec > 0 || pending_away_dec > 0 || pending_min != 0 || pending_sec != 0;
         let cmd = if has_pending {
             receiver.try_receive().ok()
         } else {
-            Some(receiver.receive().await)
+            // Time-bounded so an idle command channel still lets the loop
+            // check in with the watchdog. A timeout is the same as no command.
+            match with_timeout(Duration::from_millis(500), receiver.receive()).await {
+                Ok(cmd) => Some(cmd),
+                Err(_) => None,
+            }
         };
 
         if let Some(cmd) = cmd {
@@ -824,7 +925,7 @@ async fn board_task(
                         s.led = true;
                         s.publish();
                     }
-                    log::info!("LED on");
+                    log::info!("gpio: led on");
                 }
                 Command::LedOff => {
                     control.0.lock().await.gpio_set(0, false).await;
@@ -833,7 +934,7 @@ async fn board_task(
                         s.led = false;
                         s.publish();
                     }
-                    log::info!("LED off");
+                    log::info!("gpio: led off");
                 }
                 Command::StartStop | Command::Start | Command::Stop => {
                     let led = scoreboard.0.lock().await.led;
@@ -849,7 +950,7 @@ async fn board_task(
                         };
                         s.last_change = if start { Some(Instant::now()) } else { None };
                         s.refresh_running();
-                        log::info!("sim running={}", s.running);
+                        log::info!("timer: sim running={}", s.running);
                     }
                     #[cfg(not(feature = "simulate"))]
                     {
@@ -872,7 +973,7 @@ async fn board_task(
                         }
                         blink_onboard(control, led).await;
                         log::info!(
-                            "start/stop pulse={} was_running={} pending={:?}",
+                            "gpio: start/stop pulse={} was_running={} pending={:?}",
                             pulse_needed,
                             running,
                             pending
@@ -896,7 +997,7 @@ async fn board_task(
                             pulse(&mut io.home_inc).await;
                         }
                         blink_onboard(control, led).await;
-                        log::info!("home +");
+                        log::info!("gpio: home +");
                     }
                 }
                 Command::HomeDec => {
@@ -916,7 +1017,7 @@ async fn board_task(
                             pulse(&mut io.home_dec).await;
                         }
                         blink_onboard(control, led).await;
-                        log::info!("home -");
+                        log::info!("gpio: home -");
                     }
                 }
                 Command::AwayInc => {
@@ -936,7 +1037,7 @@ async fn board_task(
                             pulse(&mut io.away_inc).await;
                         }
                         blink_onboard(control, led).await;
-                        log::info!("away +");
+                        log::info!("gpio: away +");
                     }
                 }
                 Command::AwayDec => {
@@ -956,7 +1057,7 @@ async fn board_task(
                             pulse(&mut io.away_dec).await;
                         }
                         blink_onboard(control, led).await;
-                        log::info!("away -");
+                        log::info!("gpio: away -");
                     }
                 }
                 Command::ScoresZero => {
@@ -973,17 +1074,24 @@ async fn board_task(
                     pending_away_dec = 0;
                     pulse(&mut io.clear).await;
                     blink_onboard(control, led).await;
-                    log::info!("scores 0 (was {}-{})", home, away);
+                    log::info!("gpio: scores 0 (was {}-{})", home, away);
                 }
                 Command::Reset => {
                     pending_min = 0;
                     pending_sec = 0;
+                    #[cfg(not(feature = "simulate"))]
+                    if let Some((rm, rs, p)) = set_log.take() {
+                        log::info!(
+                            "timer: set {:02}:{:02} cancelled by reset after pulses min+{} min-{} sec+{} sec-{}",
+                            rm, rs, p[0], p[1], p[2], p[3]
+                        );
+                    }
                     #[cfg(feature = "simulate")]
                     {
                         let mut s = scoreboard.0.lock().await;
                         s.last_change = None;
                         s.refresh_running();
-                        log::info!("sim reset stop {:02}:{:02}", s.minutes, s.seconds);
+                        log::info!("timer: sim reset stop {:02}:{:02}", s.minutes, s.seconds);
                     }
                     let led = {
                         let mut s = scoreboard.0.lock().await;
@@ -994,7 +1102,7 @@ async fn board_task(
                     pulse(&mut io.reset).await;
                     blink_onboard(control, led).await;
                     #[cfg(not(feature = "simulate"))]
-                    log::info!("pulse reset");
+                    log::info!("gpio: pulse reset");
                 }
                 Command::SetTimer { min, sec } => {
                     let min = min.min(99);
@@ -1005,7 +1113,7 @@ async fn board_task(
                         s.set_clock(min, sec);
                         s.last_change = None;
                         s.refresh_running();
-                        log::info!("sim set {:02}:{:02}", min, sec);
+                        log::info!("timer: sim set {:02}:{:02}", min, sec);
                     }
                     #[cfg(not(feature = "simulate"))]
                     {
@@ -1020,8 +1128,15 @@ async fn board_task(
                         let s = scoreboard.0.lock().await;
                         pending_min = min as i16 - s.minutes as i16;
                         pending_sec = sec as i16 - s.seconds as i16;
+                        if let Some((rm, rs, p)) = set_log.take() {
+                            log::info!(
+                                "timer: set {:02}:{:02} superseded after pulses min+{} min-{} sec+{} sec-{}",
+                                rm, rs, p[0], p[1], p[2], p[3]
+                            );
+                        }
+                        set_log = Some((min, sec, [0; 4]));
                         log::info!(
-                            "set-timer {:02}:{:02} from {:02}:{:02} dmin={} dsec={} stop={}",
+                            "timer: set {:02}:{:02} from uart {:02}:{:02} dmin={} dsec={} stop_pulse={}",
                             min,
                             sec,
                             s.minutes,
@@ -1036,7 +1151,7 @@ async fn board_task(
                     let led = scoreboard.0.lock().await.led;
                     pulse(&mut io.aux).await;
                     blink_onboard(control, led).await;
-                    log::info!("pulse aux");
+                    log::info!("gpio: pulse aux (buzzer)");
                 }
             }
             continue;
@@ -1057,22 +1172,38 @@ async fn board_task(
                 // and would double-count pulses already emitted.
                 if scoreboard.0.lock().await.start_stop_pulse_for(Some(false)) {
                     pulse(&mut io.start).await;
-                    log::info!("set-timer re-stop");
+                    log::info!("timer: set re-stop pulse");
                     continue;
                 }
             }
             if pending_min > 0 {
                 pulse(&mut io.min_inc).await;
                 pending_min -= 1;
+                #[cfg(not(feature = "simulate"))]
+                if let Some((_, _, p)) = set_log.as_mut() {
+                    p[0] += 1;
+                }
             } else if pending_min < 0 {
                 pulse(&mut io.min_dec).await;
                 pending_min += 1;
+                #[cfg(not(feature = "simulate"))]
+                if let Some((_, _, p)) = set_log.as_mut() {
+                    p[1] += 1;
+                }
             } else if pending_sec > 0 {
                 pulse(&mut io.sec_inc).await;
                 pending_sec -= 1;
+                #[cfg(not(feature = "simulate"))]
+                if let Some((_, _, p)) = set_log.as_mut() {
+                    p[2] += 1;
+                }
             } else if pending_sec < 0 {
                 pulse(&mut io.sec_dec).await;
                 pending_sec += 1;
+                #[cfg(not(feature = "simulate"))]
+                if let Some((_, _, p)) = set_log.as_mut() {
+                    p[3] += 1;
+                }
             }
         }
     }
@@ -1082,6 +1213,7 @@ async fn board_task(
 #[embassy_executor::task]
 async fn timer_task(scoreboard: SharedScoreboard) -> ! {
     loop {
+        check_in(&CHECKIN_TIMER);
         Timer::after_secs(1).await;
         let mut s = scoreboard.0.lock().await;
         if s.running {
@@ -1094,7 +1226,7 @@ async fn timer_task(scoreboard: SharedScoreboard) -> ! {
             } else {
                 s.last_change = None;
                 s.refresh_running();
-                log::info!("sim timer done");
+                log::info!("timer: sim reached 00:00");
             }
         }
     }
@@ -1106,55 +1238,123 @@ async fn read_serial(
     mut rx: embassy_rp::uart::UartRx<'static, embassy_rp::uart::Async>,
     scoreboard: SharedScoreboard,
 ) -> ! {
-    let mut dma_buf = [0u8; 32];
-    let mut packet_buf = [0u8; PACKET_LEN];
-    let mut buf_idx = 0usize;
+    // One byte per read: embassy-rp `read` only returns once the buffer is
+    // full, so a larger buffer would hold finished frames until it filled.
+    // The RX FIFO covers the gap between reads at 38400.
+    let mut dma_buf = [0u8; 1];
+    let mut framer = ClockFramer::new();
     let mut last_logged = [0u8; PACKET_LEN];
     let mut have_logged = false;
     let mut last_raw = Instant::now();
     let mut skip = [0u8; 16];
     let mut skip_n = 0usize;
-    log::info!("UART1 38400 GP21 RX (GP20 TX)");
+    // Counters for the 10 s `uart: summary` line.
+    let mut ok_frames = 0u32;
+    let mut rejected = 0u32;
+    let mut skipped = 0u32;
+    let mut errors = 0u32;
+    // Gap since the previous good (valid) frame. Reads are one byte, so each
+    // frame is handled as soon as its last byte arrives.
+    let mut prev_frame: Option<Instant> = None;
+    let mut last_interval_ms = 0u32;
+    let mut min_interval_ms = u32::MAX;
+    let mut max_interval_ms = 0u32;
+    let mut last_summary = Instant::now();
+    log::info!("uart: UART1 38400 GP21 RX (GP20 TX)");
     loop {
-        match rx.read(&mut dma_buf).await {
+        // The scoreboard can be off or silent for long periods. Time out the
+        // read so this task still checks in with the watchdog while idle.
+        let read = match with_timeout(Duration::from_secs(1), rx.read(&mut dma_buf)).await {
+            Ok(r) => r,
+            Err(_) => {
+                check_in(&CHECKIN_SERIAL);
+                continue;
+            }
+        };
+        check_in(&CHECKIN_SERIAL);
+        match read {
             Ok(_) => {
                 let now = Instant::now();
+                if now.saturating_duration_since(last_summary).as_millis() >= 10_000 {
+                    last_summary = now;
+                    let min_ms = if min_interval_ms == u32::MAX {
+                        0
+                    } else {
+                        min_interval_ms
+                    };
+                    log::info!(
+                        "uart: summary ok={} rejected={} skipped={} errors={} interval_ms last={} min={} max={}",
+                        ok_frames,
+                        rejected,
+                        skipped,
+                        errors,
+                        last_interval_ms,
+                        min_ms,
+                        max_interval_ms
+                    );
+                    min_interval_ms = u32::MAX;
+                    max_interval_ms = 0;
+                }
                 if now.saturating_duration_since(last_raw).as_millis() >= 2000 {
                     last_raw = now;
                     let mut hex = [0u8; 95];
                     let n = write_hex(&dma_buf, &mut hex);
-                    log::info!(
-                        "UART raw {}",
+                    log::debug!(
+                        "uart: raw {}",
                         core::str::from_utf8(&hex[..n]).unwrap_or("?")
                     );
                 }
                 for &byte in dma_buf.iter() {
-                    if buf_idx == 0 {
-                        if byte != PACKET_SOF {
+                    let (packet_buf, clock) = match framer.push(byte) {
+                        Push::Partial => continue,
+                        Push::Frame(pkt, clock) => (pkt, clock),
+                        Push::Skip => {
+                            skipped = skipped.wrapping_add(1);
                             skip[skip_n] = byte;
                             skip_n += 1;
                             if skip_n == skip.len() {
                                 let mut hex = [0u8; 47];
                                 let n = write_hex(&skip, &mut hex);
-                                log::info!(
-                                    "UART skip {}",
+                                log::debug!(
+                                    "uart: skip {}",
                                     core::str::from_utf8(&hex[..n]).unwrap_or("?")
                                 );
                                 skip_n = 0;
                             }
                             continue;
                         }
-                        packet_buf[0] = byte;
-                        buf_idx = 1;
+                    };
+                    // `Frame(_, None)` is either a rejected frame (already
+                    // rescanned by the framer) or a valid frame held until a
+                    // jump is confirmed. Only the first is a reject.
+                    if parse_clock_packet(&packet_buf).is_none() {
+                        rejected = rejected.wrapping_add(1);
+                        let why = if packet_buf[PACKET_MIN_INDEX] > 99 {
+                            "minutes > 99"
+                        } else {
+                            "seconds > 59"
+                        };
+                        let mut hex = [0u8; 17];
+                        let n = write_hex(&packet_buf, &mut hex);
+                        log::warn!(
+                            "uart: rejected frame {} ({}), rescanning",
+                            core::str::from_utf8(&hex[..n]).unwrap_or("?"),
+                            why
+                        );
                         continue;
                     }
-                    packet_buf[buf_idx] = byte;
-                    buf_idx += 1;
-                    if buf_idx < PACKET_LEN {
-                        continue;
+                    ok_frames = ok_frames.wrapping_add(1);
+                    let frame_at = Instant::now();
+                    if let Some(prev) = prev_frame {
+                        let gap = frame_at.saturating_duration_since(prev).as_millis();
+                        let gap = gap.min(u32::MAX as u64) as u32;
+                        last_interval_ms = gap;
+                        min_interval_ms = min_interval_ms.min(gap);
+                        max_interval_ms = max_interval_ms.max(gap);
                     }
-                    buf_idx = 0;
-                    let Some((minutes, seconds)) = parse_clock_packet(&packet_buf) else {
+                    prev_frame = Some(frame_at);
+                    let Some((minutes, seconds)) = clock else {
+                        log::debug!("uart: valid frame held until the next frame confirms it");
                         continue;
                     };
                     let mut s = scoreboard.0.lock().await;
@@ -1164,8 +1364,8 @@ async fn read_serial(
                     if !have_logged || packet_buf != last_logged {
                         last_logged = packet_buf;
                         have_logged = true;
-                        log::info!(
-                            "UART {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} -> {:02}:{:02} running={}",
+                        log::debug!(
+                            "uart: {:02x} {:02x} {:02x} {:02x} {:02x} {:02x} -> {:02}:{:02} running={}",
                             packet_buf[0],
                             packet_buf[1],
                             packet_buf[2],
@@ -1180,8 +1380,9 @@ async fn read_serial(
                 }
             }
             Err(e) => {
-                log::warn!("UART {:?}", e);
-                buf_idx = 0;
+                errors = errors.wrapping_add(1);
+                log::warn!("uart: {:?}", e);
+                framer.reset();
             }
         }
     }
@@ -1219,7 +1420,7 @@ impl embassy_usb_logger::ReceiverHandler for BootCmd {
             false
         });
         if hit {
-            log::info!("ENTERBOOTLOADER -> USB BOOTSEL");
+            log::info!("usb: ENTERBOOTLOADER -> USB BOOTSEL");
             embassy_rp::rom_data::reset_to_usb_boot(0, 0);
         }
     }
@@ -1227,8 +1428,23 @@ impl embassy_usb_logger::ReceiverHandler for BootCmd {
 
 #[embassy_executor::task]
 async fn watchdog_task(wdg: SharedWatchdog) -> ! {
+    // Feed only while every required task has checked in recently (see the
+    // check-in scheme above `heartbeat_task`). Log a stale task once, when it
+    // first goes stale, not every second.
+    let mut warned = false;
     loop {
-        wdg.lock().await.feed(Duration::from_secs(8));
+        match stale_task(now_ms()) {
+            None => {
+                warned = false;
+                wdg.lock().await.feed(Duration::from_secs(8));
+            }
+            Some(name) => {
+                if !warned {
+                    warned = true;
+                    log::warn!("watchdog: stale {}, letting the watchdog reset", name);
+                }
+            }
+        }
         Timer::after_secs(1).await;
     }
 }
@@ -1274,27 +1490,27 @@ async fn web_task(
         // Nagle would hold that segment until the phone ACKs the previous one.
         socket.set_nagle_enabled(false);
         if let Err(e) = socket.accept(80).await {
-            ap_log::emit(format_args!("tcp{} accept {:?}", task_id, e));
+            log::warn!("http: worker {} accept {:?}", task_id, e);
             continue;
         }
         let remote = socket.remote_endpoint();
         let live = HTTP_LIVE.fetch_add(1, Ordering::Relaxed).saturating_add(1);
-        if live >= WEB_TASK_POOL_SIZE as u8 {
-            ap_log::emit(format_args!(
-                "tcp full {:?} live={}/{}",
-                remote, live, WEB_TASK_POOL_SIZE
-            ));
-        } else {
-            ap_log::emit(format_args!(
-                "tcp+ {:?} live={}/{}",
-                remote, live, WEB_TASK_POOL_SIZE
-            ));
-        }
+        log::debug!(
+            "http: connect {:?} live={}/{}{}",
+            remote,
+            live,
+            WEB_TASK_POOL_SIZE,
+            if live >= WEB_TASK_POOL_SIZE as u8 {
+                " (pool full)"
+            } else {
+                ""
+            }
+        );
         let _ = picoserve::Server::new(app, config, &mut http_buffer)
             .serve(socket)
             .await;
         let live = HTTP_LIVE.fetch_sub(1, Ordering::Relaxed).saturating_sub(1);
-        ap_log::emit(format_args!("tcp- live={}/{}", live, WEB_TASK_POOL_SIZE));
+        log::debug!("http: disconnect live={}/{}", live, WEB_TASK_POOL_SIZE);
     }
 }
 
@@ -1304,14 +1520,32 @@ async fn main(spawner: embassy_executor::Spawner) {
 
     #[cfg(not(feature = "usb-log"))]
     defmt_log::init();
-    defmt::info!("defmt rtt ok");
-    log::info!("log facade -> defmt");
 
+    // Why did we boot? Watchdog timeout/forced reset, power-on, RUN pin, or a
+    // software/debugger PSM restart (OTA soft reset, probe-rs reset).
     let mut wdg = Watchdog::new(p.WATCHDOG);
+    let reset_reason = match wdg.reset_reason() {
+        Some(embassy_rp::watchdog::ResetReason::TimedOut) => "watchdog timeout",
+        Some(embassy_rp::watchdog::ResetReason::Forced) => "watchdog forced",
+        None => {
+            let cr = embassy_rp::pac::VREG_AND_CHIP_RESET.chip_reset().read();
+            if cr.had_por() {
+                "power-on"
+            } else if cr.had_run() {
+                "RUN pin"
+            } else if cr.had_psm_restart() {
+                "PSM restart (software or debugger)"
+            } else {
+                "unknown"
+            }
+        }
+    };
+
     // Override leftover bootloader WD (embassy example does this too).
     wdg.pause_on_debug(true);
     wdg.start(Duration::from_secs(8));
     let watchdog = make_static!(Mutex<Cs, Watchdog>, Mutex::new(wdg));
+    checkins_init();
     spawner.spawn(watchdog_task(watchdog).unwrap());
     #[cfg(feature = "usb-log")]
     {
@@ -1326,14 +1560,22 @@ async fn main(spawner: embassy_executor::Spawner) {
             p.FLASH,
         )))
     );
-    ap_log::emit(format_args!(
-        "boot v{} {} {} sim={} portal={}",
+    log::info!(
+        "boot: v{} {} {} fw={} ota={} portal={}",
         VERSION,
         GIT_SHORT,
         GIT_DATE,
-        cfg!(feature = "simulate"),
+        if cfg!(feature = "simulate") {
+            "simulate"
+        } else {
+            "hardware"
+        },
+        cfg!(feature = "ota"),
         PORTAL_URL
-    ));
+    );
+    log::info!("boot: reset reason: {}", reset_reason);
+    #[cfg(feature = "ota")]
+    ota::log_boot_state(flash);
 
     let fw = cyw43::aligned_bytes!("../cyw43-firmware/43439A0.bin");
     let clm = include_bytes!("../cyw43-firmware/43439A0_clm.bin");
@@ -1357,9 +1599,8 @@ async fn main(spawner: embassy_executor::Spawner) {
     let (net_device, mut control, wifi_runner) = cyw43::new(state, pwr, spi, fw, nvram).await;
     // Runner must be polling before any Control ioctl (init, AP, LED).
     spawner.spawn(wifi_task(wifi_runner).unwrap());
-    ap_log::emit(format_args!("cyw43 runner up, loading CLM"));
     control.init(clm).await;
-    ap_log::emit(format_args!("cyw43 init done"));
+    log::debug!("wifi: cyw43 init done");
 
     let scoreboard = SharedScoreboard(make_static!(
         Mutex<Cs, ScoreboardState>,
@@ -1387,13 +1628,13 @@ async fn main(spawner: embassy_executor::Spawner) {
 
     spawner.spawn(net_task(net_runner).unwrap());
 
-    ap_log::emit(format_args!("starting AP '{}'", WIFI_SSID));
+    log::debug!("wifi: starting AP '{}'", WIFI_SSID);
     control.0.lock().await.start_ap_open(WIFI_SSID, 6).await;
-    ap_log::emit(format_args!(
-        "AP up ssid={} ip=192.168.0.1 ch=6 sim={}",
+    log::info!(
+        "wifi: AP up ssid={} ip=192.168.0.1 ch=6 sim={}",
         WIFI_SSID,
         cfg!(feature = "simulate")
-    ));
+    );
 
     spawner.spawn(net_services::dhcp_task(stack).unwrap());
     spawner.spawn(net_services::dns_task(stack).unwrap());
@@ -1483,7 +1724,7 @@ async fn main(spawner: embassy_executor::Spawner) {
         if ota::reset_pending() {
             // Let the HTTP OK response flush before soft-reset into embassy-boot.
             Timer::after_millis(500).await;
-            log::info!("OTA soft reset");
+            log::info!("ota: soft reset into embassy-boot");
             cortex_m::peripheral::SCB::sys_reset();
         }
     }

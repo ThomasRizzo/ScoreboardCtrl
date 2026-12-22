@@ -82,12 +82,12 @@
   <tr><th>Task</th><th>Owns</th></tr>
   <tr><td><code>wifi_task</code> / <code>net_task</code></td><td>CYW43 and the embassy-net stack. Open AP, <code>192.168.0.1</code>.</td></tr>
   <tr><td><code>dhcp_task</code> / <code>dns_task</code> / <code>mdns_task</code></td><td>Leases <code>.10</code>–<code>.17</code>, DNS hijack, <code>scoreboard.local</code>.</td></tr>
-  <tr><td><code>read_serial</code></td><td>Hardware only. UART1 GP21, 38400. Parses <code>60 | chk | unk0 | MM | SS | unk1</code> and calls <code>set_clock</code>.</td></tr>
+  <tr><td><code>read_serial</code></td><td>Hardware only. UART1 GP21, 38400, read one byte at a time through <code>ClockFramer</code>. Parses <code>60 | chk | unk0 | MM | SS | unk1</code> and calls <code>set_clock</code>. A frame that fails the range check is rescanned; a time jump over <code>JUMP_TOLERANCE_S</code> (2 s) is held until the next frame confirms it. The read times out after 1 s so the task can check in with the watchdog.</td></tr>
   <tr><td><code>timer_task</code></td><td>Simulate only. Once a second, decrements the software clock while <code>running</code>.</td></tr>
   <tr><td><code>board_task</code></td><td>50 ms GPIO pulses (GP1–GP11, GP13) and Pico-side scores. Commands arrive on a channel of 8.</td></tr>
   <tr><td><code>heartbeat_task</code></td><td>Onboard LED (CYW43 gpio 0). Also refreshes <code>running</code> about once a second.</td></tr>
   <tr><td><code>web_task</code> × 12</td><td>HTTP on port 80. One request per TCP connection (<code>Connection: close</code>). Nagle is off.</td></tr>
-  <tr><td><code>watchdog_task</code></td><td>Feeds the 8 s watchdog.</td></tr>
+  <tr><td><code>watchdog_task</code></td><td>Feeds the 8 s watchdog once a second, only while <code>board_task</code>, <code>heartbeat_task</code>, and <code>read_serial</code> (<code>timer_task</code> in simulate) have each checked in within the last 5 s. Otherwise it stops feeding and the hardware watchdog resets the Pico.</td></tr>
 </table>
 <p>Shared state is <code>ScoreboardState</code> behind one mutex. Home and away exist only there. UART does not carry scores. On hardware, <code>time</code> and <code>running</code> follow UART only: a GPIO pulse does not write <code>running</code>.</p>
 
@@ -119,7 +119,7 @@
   <li>On connect, the handler takes a watch receiver. Four receivers exist (<code>MAX_EVENT_STREAMS</code>). A fifth gets <code>503 busy</code> and the TCP connection closes.</li>
   <li>The handler drops any signal from before this socket, writes one live snapshot, then waits.</li>
   <li>The wait ends on a watch wake, on a 10 s keepalive comment (<code>:</code>), or on the 2 s stop deadline while the clock looks running.</li>
-  <li>The phone’s <code>EventSource</code> reconnects by itself (browser default, about 3 s). The first event after connect is a full snapshot, so a reconnect does not blank the clock.</li>
+  <li>If the stream drops but stays <code>CONNECTING</code>, the browser reconnects by itself. If it is <code>CLOSED</code> (for example after a 503), the page opens a new stream after 3–5 s, with jitter. While the page is hidden it closes the stream and frees the slot, and reconnects when visible again. The first event after connect is a full snapshot, so a reconnect does not blank the clock.</li>
   <li>While the stream is not <code>OPEN</code>, <code>index.html</code> polls <code>GET /api/status</code> every 350 ms. The first status event stops that poll.</li>
 </ol>
 <p>Each open stream holds one of the 12 <code>web_task</code> workers until the phone drops or the socket’s 60 s receive timeout fires. Four streams match the CYW43439 station cap and leave workers for score posts, captive-portal probes, and OTA. Other routes still send <code>Connection: close</code> after one response.</p>

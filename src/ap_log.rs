@@ -1,4 +1,4 @@
-//! AP / captive-portal trace on USB CDC (VSP) via `log`.
+//! AP / captive-portal trace helpers: DNS name/type formatting, logged via `log`.
 
 use core::fmt;
 

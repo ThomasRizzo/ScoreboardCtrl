@@ -17,7 +17,7 @@ Embassy firmware for a Raspberry Pi Pico W that drives a GameCraft SK2229R table
 just test    # check + clippy (hw/sim/ota/uart-test) + bootloader + host tests
 ```
 
-Host tests cover `src/lib.rs`, `src/decode.rs`, and `src/net_proto.rs`. The phone UI is the firmware binary, not a local web app.
+Host tests cover `src/decode.rs`, `src/net_proto.rs`, and `src/watchdog.rs`. The phone UI is the firmware binary, not a local web app.
 
 ## Map
 
