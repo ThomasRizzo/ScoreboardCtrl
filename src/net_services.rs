@@ -13,11 +13,11 @@ async fn bind_retry(socket: &mut UdpSocket<'_>, port: u16, what: &str) {
     loop {
         match socket.bind(port) {
             Ok(()) => {
-                crate::ap_log::emit(format_args!("{what} listen :{port}"));
+                log::debug!("net: {} listen :{}", what, port);
                 return;
             }
             Err(e) => {
-                crate::ap_log::emit(format_args!("{what} bind :{port} {:?}, retry", e));
+                log::warn!("net: {} bind :{} {:?}, retry", what, port, e);
                 Timer::after_secs(1).await;
             }
         }
@@ -79,8 +79,8 @@ pub async fn dhcp_task(stack: Stack<'static>) -> ! {
                         DHCP_NAK => "NAK",
                         _ => "ACK",
                     };
-                    crate::ap_log::emit(format_args!(
-                        "DHCP {} mac={:02x}{:02x}{:02x}{:02x}{:02x}{:02x} -> {}.{}.{}.{}",
+                    log::info!(
+                        "dhcp: {} mac={:02x}{:02x}{:02x}{:02x}{:02x}{:02x} -> {}.{}.{}.{}",
                         kind,
                         mac[0],
                         mac[1],
@@ -92,10 +92,10 @@ pub async fn dhcp_task(stack: Stack<'static>) -> ! {
                         yiaddr[1],
                         yiaddr[2],
                         yiaddr[3]
-                    ));
+                    );
                 }
             }
-            Err(e) => crate::ap_log::emit(format_args!("DHCP recv {:?}", e)),
+            Err(e) => log::warn!("dhcp: recv {:?}", e),
         }
     }
 }
@@ -109,10 +109,13 @@ pub async fn dns_task(stack: Stack<'static>) -> ! {
     let mut socket = UdpSocket::new(stack, &mut rx_meta, &mut rx_buf, &mut tx_meta, &mut tx_buf);
     stack.wait_config_up().await;
     bind_retry(&mut socket, 53, "DNS").await;
-    crate::ap_log::emit(format_args!(
-        "DNS hijack A -> {}.{}.{}.{}",
-        SERVER_IP[0], SERVER_IP[1], SERVER_IP[2], SERVER_IP[3]
-    ));
+    log::debug!(
+        "dns: hijack A -> {}.{}.{}.{}",
+        SERVER_IP[0],
+        SERVER_IP[1],
+        SERVER_IP[2],
+        SERVER_IP[3]
+    );
 
     let mut pkt = [0u8; 512];
     loop {
@@ -127,16 +130,16 @@ pub async fn dns_task(stack: Stack<'static>) -> ! {
                 let mut name = [0u8; 80];
                 let nlen = crate::ap_log::format_qname(&pkt, &mut name);
                 let name = core::str::from_utf8(&name[..nlen]).unwrap_or("?");
-                crate::ap_log::emit(format_args!(
-                    "DNS {} {} from {:?} an={}",
+                log::debug!(
+                    "dns: {} {} from {:?} an={}",
                     crate::ap_log::qtype_name(qtype),
                     name,
                     dest,
                     out[7]
-                ));
+                );
                 let _ = socket.send_to(&out[..len], dest).await;
             }
-            Err(e) => crate::ap_log::emit(format_args!("DNS recv {:?}", e)),
+            Err(e) => log::warn!("dns: recv {:?}", e),
         }
     }
 }
@@ -215,12 +218,10 @@ pub async fn mdns_task(stack: Stack<'static>) -> ! {
     stack.wait_config_up().await;
     let mdns_ip = IpAddress::Ipv4(Ipv4Address::new(224, 0, 0, 251));
     if stack.join_multicast_group(mdns_ip).is_err() {
-        crate::ap_log::emit(format_args!("mDNS multicast join failed"));
+        log::warn!("mdns: multicast join failed");
     }
     bind_retry(&mut socket, 5353, "mDNS").await;
-    crate::ap_log::emit(format_args!(
-        "mDNS scoreboard.local/sb.local -> 192.168.0.1"
-    ));
+    log::debug!("mdns: scoreboard.local/sb.local -> 192.168.0.1");
 
     let mcast = IpEndpoint::new(mdns_ip, 5353);
     let long_name: &[u8] = b"\x0ascoreboard\x05local\x00";
@@ -261,16 +262,16 @@ pub async fn mdns_task(stack: Stack<'static>) -> ! {
                 let mut qn = [0u8; 40];
                 let nlen = crate::ap_log::format_qname(&pkt, &mut qn);
                 let qn = core::str::from_utf8(&qn[..nlen]).unwrap_or("?");
-                crate::ap_log::emit(format_args!(
-                    "mDNS {} {} from {:?}",
+                log::debug!(
+                    "mdns: {} {} from {:?}",
                     crate::ap_log::qtype_name(qtype),
                     qn,
                     meta.endpoint
-                ));
+                );
                 let _ = socket.send_to(&out[..len], meta.endpoint).await;
                 let _ = socket.send_to(&out[..len], mcast).await;
             }
-            Err(e) => crate::ap_log::emit(format_args!("mDNS recv {:?}", e)),
+            Err(e) => log::warn!("mdns: recv {:?}", e),
         }
     }
 }
