@@ -130,6 +130,12 @@
             align-items: center;
             justify-content: center;
         }
+        .timer-preset-group {
+            display: flex;
+            gap: 8px;
+            justify-content: center;
+            margin-top: 8px;
+        }
         .input-group {
             display: flex;
             flex-direction: row;
@@ -260,6 +266,10 @@
                     <label for="inputSeconds">s</label>
                 </div>
                 <button class="btn-warning" id="btnSetTimer" type="button">Set</button>
+            </div>
+            <div class="timer-preset-group">
+                <button class="btn-primary" type="button" data-min="6" data-sec="0">6:00</button>
+                <button class="btn-primary" type="button" data-min="7" data-sec="30">7:30</button>
             </div>
         </div>
 
@@ -474,6 +484,15 @@
         bind('btnLedOn', '/led/on');
         bind('btnLedOff', '/led/off');
         bind('btnBuzzer', '/api/ctrl/aux');
+        document.querySelectorAll('.timer-preset-group button').forEach((el) => {
+            onTap(el, () => {
+                const min = Number(el.dataset.min);
+                const sec = Number(el.dataset.sec);
+                document.getElementById('inputMinutes').value = min;
+                document.getElementById('inputSeconds').value = sec;
+                post('/api/timer/set/' + min + '/' + sec).catch(showErr);
+            });
+        });
         onTap(document.getElementById('btnSetTimer'), () => {
             const { min, sec } = readSet();
             post('/api/timer/set/' + min + '/' + sec).catch(showErr);
