@@ -754,6 +754,9 @@ async fn pulse(pin: &mut Output<'static>) {
     pin.set_high();
     Timer::after_millis(PULSE_MS).await;
     pin.set_low();
+    // Hold low before the next pulse so back-to-back trains (set-timer
+    // min/sec) give the board a distinct edge each time.
+    Timer::after_millis(PULSE_MS).await;
 }
 
 async fn blink_onboard(control: SharedControl, hold_led: bool) {
