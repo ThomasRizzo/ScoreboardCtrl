@@ -326,7 +326,7 @@
 
         <div class="buzzer-section">
             <button class="btn-danger btn-buzzer" id="btnBuzzer" type="button" aria-label="Sound buzzer">Buzzer</button>
-            <button class="btn-buzzer btn-foul" id="btnFoul" type="button" aria-label="Foul: sound buzzer and stop the clock">Foul</button>
+            <button class="btn-buzzer btn-foul" id="btnFoul" type="button" aria-label="Foul: whistle, sound buzzer and stop the clock">Foul</button>
         </div>
 
         <div class="status" id="status"></div>
@@ -401,6 +401,100 @@
         }
 
         document.addEventListener('pointerdown', unlockAudio, { passive: true });
+
+        // Referee pea-whistle blast, synthesized with Web Audio (no audio file,
+        // so the OTA image does not grow). A ~3 kHz carrier is warbled by a
+        // ~32 Hz LFO in both pitch and loudness, like the pea rattling, with a
+        // little band-passed noise for breath. A compressor lets it run loud
+        // without harsh clipping. Works on a live or OfflineAudioContext.
+        function whistle(ctx, t0) {
+            const dur = 0.9;
+            const end = t0 + dur;
+            const comp = ctx.createDynamicsCompressor();
+            comp.threshold.value = -10;
+            comp.knee.value = 6;
+            comp.ratio.value = 12;
+            comp.attack.value = 0.002;
+            comp.release.value = 0.1;
+            comp.connect(ctx.destination);
+
+            const env = ctx.createGain();
+            env.gain.setValueAtTime(0.0001, t0);
+            env.gain.exponentialRampToValueAtTime(1.0, t0 + 0.015);
+            env.gain.setValueAtTime(1.0, end - 0.09);
+            env.gain.exponentialRampToValueAtTime(0.0001, end);
+            env.connect(comp);
+
+            // Amplitude modulation: gain swings between about 0.45 and 1.0.
+            const am = ctx.createGain();
+            am.gain.value = 0.72;
+            am.connect(env);
+            const lfo = ctx.createOscillator();
+            lfo.type = 'sine';
+            lfo.frequency.value = 32;
+            const amDepth = ctx.createGain();
+            amDepth.gain.value = 0.28;
+            lfo.connect(amDepth);
+            amDepth.connect(am.gain);
+
+            // Frequency modulation: +/- 140 Hz around the carrier.
+            const fmDepth = ctx.createGain();
+            fmDepth.gain.value = 140;
+            lfo.connect(fmDepth);
+
+            const carrier = ctx.createOscillator();
+            carrier.type = 'sine';
+            carrier.frequency.value = 3000;
+            fmDepth.connect(carrier.frequency);
+            const carrierGain = ctx.createGain();
+            carrierGain.gain.value = 0.7;
+            carrier.connect(carrierGain);
+            carrierGain.connect(am);
+
+            const harmonic = ctx.createOscillator();
+            harmonic.type = 'sine';
+            harmonic.frequency.value = 6000;
+            const hfm = ctx.createGain();
+            hfm.gain.value = 280;
+            lfo.connect(hfm);
+            hfm.connect(harmonic.frequency);
+            const harmonicGain = ctx.createGain();
+            harmonicGain.gain.value = 0.18;
+            harmonic.connect(harmonicGain);
+            harmonicGain.connect(am);
+
+            // Breath: short loop of white noise, band-passed near the carrier.
+            const noiseLen = Math.floor(ctx.sampleRate * 0.5);
+            const noiseBuf = ctx.createBuffer(1, noiseLen, ctx.sampleRate);
+            const nd = noiseBuf.getChannelData(0);
+            for (let i = 0; i < noiseLen; i++) nd[i] = Math.random() * 2 - 1;
+            const noise = ctx.createBufferSource();
+            noise.buffer = noiseBuf;
+            noise.loop = true;
+            const bp = ctx.createBiquadFilter();
+            bp.type = 'bandpass';
+            bp.frequency.value = 3200;
+            bp.Q.value = 1.2;
+            const noiseGain = ctx.createGain();
+            noiseGain.gain.value = 0.25;
+            noise.connect(bp);
+            bp.connect(noiseGain);
+            noiseGain.connect(am);
+
+            for (const n of [lfo, carrier, harmonic, noise]) {
+                n.start(t0);
+                n.stop(end + 0.02);
+            }
+        }
+
+        function playWhistle() {
+            // Inside the tap gesture: create or resume the context here (iOS).
+            unlockAudio();
+            if (!audioCtx) return;
+            try {
+                whistle(audioCtx, audioCtx.currentTime);
+            } catch (_) {}
+        }
 
         document.getElementById('btnRefresh').addEventListener('click', (e) => {
             e.currentTarget.classList.add('spinning');
@@ -581,6 +675,7 @@
         // pulses when the clock is running, so a foul on a stopped clock
         // never starts it.
         onTap(document.getElementById('btnFoul'), () => {
+            playWhistle();
             post('/api/ctrl/stop')
                 .then(() => post('/api/ctrl/aux'))
                 .catch(showErr);

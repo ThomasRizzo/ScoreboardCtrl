@@ -27,7 +27,7 @@ Do not use GP1 as a blinky: that pin is the start/stop pulse. GP0 is unused.
 - Optimistic +/- so taps feel instant; 280 ms lockout so one tap is +1
 - Set-clock presets **6:00** and **7:30** fill the minutes/seconds fields and set the clock
 - **Reset** (clock) and **Reset score** need a press-and-hold of 700 ms. A fill sweeps across the button while it is held; lifting early or sliding more than 10 px cancels. A short tap only changes the label to "Hold to reset" for about 1 s
-- **Buzzer** (bottom row) pulses AUX (GP13), as before. **Foul**, beside it, stops the clock and then sounds the buzzer: the page sends `/api/ctrl/stop`, then `/api/ctrl/aux`. Stop only acts on a running clock, so Foul on a stopped clock does not start it
+- **Buzzer** (bottom row) pulses AUX (GP13), as before. **Foul**, beside it, plays a loud referee whistle on the phone (synthesized with Web Audio, no audio file), stops the clock, and sounds the buzzer: the page sends `/api/ctrl/stop`, then `/api/ctrl/aux`. Stop only acts on a running clock, so Foul on a stopped clock does not start it
 - If the event stream is refused with 503 (4 streams already open) or drops, the page polls `/api/status` and retries the stream after 3–5 s, with jitter. It closes the stream while the page is hidden and reconnects when the page is visible again
 - iOS captive-portal sheet usually opens the UI on join
 - Android often will not pop a sign-in sheet; type `http://192.168.0.1` (include `http://`)
