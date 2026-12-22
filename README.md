@@ -31,7 +31,7 @@ Do not use GP1 as a blinky: that pin is the start/stop pulse. GP0 is unused.
 - If the event stream is refused with 503 (4 streams already open) or drops, the page polls `/api/status` and retries the stream after 3–5 s, with jitter. It closes the stream while the page is hidden and reconnects when the page is visible again
 - iOS captive-portal sheet usually opens the UI on join
 - Android often will not pop a sign-in sheet; type `http://192.168.0.1` (include `http://`)
-- The circular-arrow **Refresh** icon in the upper right corner reloads `http://192.168.0.1/` and spins briefly when tapped
+- The circular-arrow **Refresh** icon, inset in the panel's upper right corner, reloads `http://192.168.0.1/` and spins briefly when tapped
 
 ## Watchdog
 
@@ -315,4 +315,4 @@ Pico is `192.168.0.1/24`. DHCP hands out `.10`–`.17`, DNS and gateway point at
 
 ## Release builds (CI)
 
-`.github/workflows/release-ota.yml` builds the bootloader and OTA images (`just ota-artifact`, `just ota-artifact-sim`) and publishes `scoreboard-ctrl-ota.bin` (hardware), `scoreboard-ctrl-ota-sim.bin`, UF2/ELF files and `SHA256SUMS`. Push a `v*` tag to attach them to a GitHub Release; run it manually (workflow_dispatch) to get them as a workflow artifact only.
+`.github/workflows/release-ota.yml` builds the bootloader and OTA images (`just ota-artifact`, `just ota-artifact-sim`) and publishes `scoreboard-ctrl-ota.bin` (hardware), `scoreboard-ctrl-ota-sim.bin`, UF2/ELF files and `SHA256SUMS`. It runs on every push to `main` and on `v*` tags, and both create a GitHub Release (tagged `main-<version>-<sha>` for main, so merging to main publishes an OTA release). Run it manually (workflow_dispatch) to get the files as a workflow artifact only.
