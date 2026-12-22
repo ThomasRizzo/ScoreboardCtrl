@@ -179,6 +179,12 @@
             flex: 0 1 auto;
             text-align: center;
         }
+        .buzzer-section {
+            display: flex;
+            justify-content: center;
+            margin-bottom: 8px;
+        }
+        .btn-buzzer { flex: 1 1 auto; font-size: 22px; font-weight: bold; letter-spacing: 1px; }
         .status { text-align: center; color: #888; font-size: 12px; min-height: 16px; margin-top: 4px; }
         .status.err { color: #ff6a5a; }
         .dev-bar {
@@ -280,6 +286,10 @@
             <button class="btn-warning" id="btnScoresZero">Reset score</button>
         </div>
 
+        <div class="buzzer-section">
+            <button class="btn-danger btn-buzzer" id="btnBuzzer" type="button" aria-label="Sound buzzer">Buzzer</button>
+        </div>
+
         <div class="status" id="status"></div>
 
         <div class="dev-bar">
@@ -291,7 +301,6 @@
                 <div class="led-controls">
                     <button class="btn-led" id="btnLedOn">LED on</button>
                     <button class="btn-led" id="btnLedOff">LED off</button>
-                    <button class="btn-led" id="btnAux">AUX</button>
                 </div>
             </div>
             <div class="led-section">
@@ -464,7 +473,7 @@
         });
         bind('btnLedOn', '/led/on');
         bind('btnLedOff', '/led/off');
-        bind('btnAux', '/api/ctrl/aux');
+        bind('btnBuzzer', '/api/ctrl/aux');
         onTap(document.getElementById('btnSetTimer'), () => {
             const { min, sec } = readSet();
             post('/api/timer/set/' + min + '/' + sec).catch(showErr);

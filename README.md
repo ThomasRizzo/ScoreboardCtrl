@@ -60,7 +60,7 @@ Do not use GP1 as a blinky: that pin is the start/stop pulse. GP0 is unused.
 | GP9 | Sec + |
 | GP10 | Sec − |
 | GP11 | Clear (score) |
-| GP13 | AUX |
+| GP13 | AUX (buzzer) |
 | GP20 | UART1 TX → MAX3232 (idle in hardware build; TX used by `just uart-test`) |
 | GP21 | UART1 RX ← SK2229R TX, 38400 (hardware build) |
 | USB CDC | `--features usb-log` only: VSP logs + `ENTERBOOTLOADER` (`just logs`); uart-test console (`just uart-console`) |
