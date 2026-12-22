@@ -401,99 +401,109 @@
         }
 
         document.addEventListener('pointerdown', unlockAudio, { passive: true });
+        document.addEventListener('pointerdown', prepareWhistle, { passive: true });
 
-        // Referee pea-whistle blast, synthesized with Web Audio (no audio file,
-        // so the OTA image does not grow). A harsh sawtooth/square tone around
-        // 2.6-3.3 kHz gets a fast, irregular pitch trill from the pea (40-70 Hz,
-        // jittered rate and depth), only shallow loudness wobble, and plenty of
-        // band-passed breath noise. Sharp "tweet" onset with a small pitch rise,
-        // then a sustained blast. A compressor lets it run loud without harsh
-        // clipping. Works on a live or OfflineAudioContext.
-        //
-        // Presets: switch WHISTLE_PRESET to 'A', 'B', or 'C' to try another.
-        //   A: sawtooth 2.8 kHz, trill ~45-60 Hz, +/-4.5%
-        //   B: square 3.15 kHz, faster trill ~55-70 Hz, +/-3.5%, more breath
-        //   C: sawtooth 2.65 kHz + soft clip, trill ~40-55 Hz, +/-6%, longest
-        const WHISTLE_PRESETS = {
-            A: { wave: 'sawtooth', freq: 2800, dur: 1.0, trillLo: 45, trillHi: 60, trillDepth: 0.045, amDepth: 0.12, breath: 0.22, drive: 0 },
-            B: { wave: 'square', freq: 3150, dur: 0.9, trillLo: 55, trillHi: 70, trillDepth: 0.035, amDepth: 0.10, breath: 0.30, drive: 0 },
-            C: { wave: 'sawtooth', freq: 2650, dur: 1.15, trillLo: 40, trillHi: 55, trillDepth: 0.06, amDepth: 0.15, breath: 0.25, drive: 3 },
-        };
-        const WHISTLE_PRESET = 'A';
+        // Foul whistle. Default is a real referee whistle recording (CC0,
+        // Wikimedia Commons "218318 splicesound referee-whistle-blow-gymnasium.wav"
+        // by SpliceSound, trimmed to one 0.74 s blast, mono MP3 48 kbps). The
+        // fallback is a synthesis modeled on that recording's spectrum: sine
+        // partials at f, 2f and 3f,
+        // a quiet detuned second voice, occasional smoothed pea dips, narrow
+        // breath noise, an upward onset slide and a falling end.
+        // WHISTLE_SOURCE: 'real' or 'synth'.
+        const WHISTLE_SOURCE = 'real';
+        const WHISTLE_MP3_B64 = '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';
 
-        function whistle(ctx, t0, presetName) {
-            const p = WHISTLE_PRESETS[presetName || WHISTLE_PRESET] || WHISTLE_PRESETS.A;
-            const dur = p.dur;
+        let whistleBuf = null;
+        let whistleDecoding = false;
+        function prepareWhistle() {
+            if (WHISTLE_SOURCE !== 'real' || !audioCtx || whistleBuf || whistleDecoding) return;
+            whistleDecoding = true;
+            try {
+                const bin = atob(WHISTLE_MP3_B64);
+                const bytes = new Uint8Array(bin.length);
+                for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                audioCtx.decodeAudioData(bytes.buffer).then(
+                    (buf) => { whistleBuf = buf; whistleDecoding = false; },
+                    () => { whistleDecoding = false; }
+                );
+            } catch (_) {
+                whistleDecoding = false;
+            }
+        }
+
+        function whistleSynth(ctx, t0) {
+            const f = 2700;
+            const dur = 0.62;
             const end = t0 + dur;
-            const comp = ctx.createDynamicsCompressor();
-            comp.threshold.value = -12;
-            comp.knee.value = 4;
-            comp.ratio.value = 12;
-            comp.attack.value = 0.002;
-            comp.release.value = 0.08;
-            comp.connect(ctx.destination);
+            const out = ctx.createGain();
+            out.gain.value = 0.55;
+            out.connect(ctx.destination);
 
-            // Envelope: sharp tweet, sustain, short release.
             const env = ctx.createGain();
             env.gain.setValueAtTime(0.0001, t0);
-            env.gain.exponentialRampToValueAtTime(1.0, t0 + 0.008);
-            env.gain.setValueAtTime(1.0, end - 0.06);
+            env.gain.exponentialRampToValueAtTime(1.0, t0 + 0.03);
+            env.gain.setValueAtTime(1.0, t0 + 0.50);
             env.gain.exponentialRampToValueAtTime(0.0001, end);
-            env.connect(comp);
+            env.connect(out);
 
-            // Tone path: oscillator -> optional soft clip -> tone filter.
-            const osc = ctx.createOscillator();
-            osc.type = p.wave;
-            let toneOut = osc;
-            if (p.drive > 0) {
-                const shaper = ctx.createWaveShaper();
-                const n = 1024;
-                const curve = new Float32Array(n);
-                for (let i = 0; i < n; i++) {
-                    const x = (i * 2) / (n - 1) - 1;
-                    curve[i] = Math.tanh(p.drive * x) / Math.tanh(p.drive);
+            // Pea: a few irregular, smoothed dips to ~0.93 f, louder while low.
+            const peaPitch = [];
+            const peaGain = [];
+            let t = t0 + 0.12;
+            while (t < t0 + 0.46) {
+                t += 0.07 + Math.random() * 0.09;
+                if (t >= t0 + 0.46 || Math.random() < 0.35) continue;
+                const len = 0.025 + Math.random() * 0.03;
+                peaPitch.push([t, t + len]);
+            }
+
+            function schedulePitch(param, mult, base) {
+                param.setValueAtTime(base * 0.90 * mult, t0);
+                param.linearRampToValueAtTime(base * mult, t0 + 0.045);
+                for (const [a, b] of peaPitch) {
+                    param.setValueAtTime(base * mult, a);
+                    param.linearRampToValueAtTime(base * 0.93 * mult, a + 0.008);
+                    param.setValueAtTime(base * 0.93 * mult, b);
+                    param.linearRampToValueAtTime(base * mult, b + 0.008);
                 }
-                shaper.curve = curve;
-                shaper.oversample = '2x';
-                osc.connect(shaper);
-                toneOut = shaper;
-            }
-            const tone = ctx.createGain();
-            tone.gain.value = 0.55;
-            toneOut.connect(tone);
-
-            // Pitch: small rise over the first 40 ms, then the pea trill:
-            // alternating up/down with jittered half-period and depth.
-            const f = osc.frequency;
-            f.setValueAtTime(p.freq * 0.94, t0);
-            f.linearRampToValueAtTime(p.freq, t0 + 0.04);
-            let t = t0 + 0.04;
-            let dir = 1;
-            const trill = [];
-            while (t < end) {
-                const rate = p.trillLo + Math.random() * (p.trillHi - p.trillLo);
-                const half = 1 / (2 * rate);
-                const depth = p.trillDepth * (0.55 + Math.random() * 0.45);
-                t += half;
-                const v = p.freq * (1 + dir * depth);
-                f.linearRampToValueAtTime(v, Math.min(t, end));
-                trill.push([t, v]);
-                dir = -dir;
+                param.setValueAtTime(base * mult, t0 + 0.50);
+                param.linearRampToValueAtTime(base * 0.93 * mult, end);
             }
 
-            // Loudness wobble: shallow (amDepth), following the same irregular
-            // trill timing so it tracks the pea without chopping.
-            const am = ctx.createGain();
-            am.gain.setValueAtTime(1.0, t0);
-            for (const [tt, v] of trill) {
-                const up = v >= p.freq ? 1 : -1;
-                am.gain.linearRampToValueAtTime(1.0 + up * p.amDepth * 0.5, Math.min(tt, end));
+            const pea = ctx.createGain();
+            pea.gain.setValueAtTime(1.0, t0);
+            for (const [a, b] of peaPitch) {
+                pea.gain.setValueAtTime(1.0, a);
+                pea.gain.linearRampToValueAtTime(2.0, a + 0.008);
+                pea.gain.setValueAtTime(2.0, b);
+                pea.gain.linearRampToValueAtTime(1.0, b + 0.008);
+            }
+            pea.connect(env);
+
+            // Voices: [frequency ratio, partial gains f / 2f / 3f, level].
+            // Harmonics relative to f: about -24 dB and -26 dB, as measured
+            // on the reference recording.
+            const voices = [
+                [1.0, 0.5],
+                [1.04, 0.2],
+            ];
+            const partials = [[1, 1.0], [2, 0.063], [3, 0.05]];
+            const oscs = [];
+            for (const [ratio, level] of voices) {
+                for (const [h, g] of partials) {
+                    const o = ctx.createOscillator();
+                    o.type = 'sine';
+                    schedulePitch(o.frequency, ratio * h, f);
+                    const og = ctx.createGain();
+                    og.gain.value = g * level;
+                    o.connect(og);
+                    og.connect(pea);
+                    oscs.push(o);
+                }
             }
 
-            tone.connect(am);
-
-            // Breath: white noise, band-passed around the fundamental and the
-            // second harmonic, at roughly -12 to -18 dB relative to the tone.
+            // Breath: narrow noise bands around f and 2f.
             const noiseLen = Math.floor(ctx.sampleRate * 0.5);
             const noiseBuf = ctx.createBuffer(1, noiseLen, ctx.sampleRate);
             const nd = noiseBuf.getChannelData(0);
@@ -501,21 +511,19 @@
             const noise = ctx.createBufferSource();
             noise.buffer = noiseBuf;
             noise.loop = true;
-            for (const [mult, q, g] of [[1.0, 1.0, 1.0], [2.0, 1.4, 0.7]]) {
+            for (const [mult, q, g] of [[1.0, 6, 0.10], [2.0, 8, 0.04]]) {
                 const bp = ctx.createBiquadFilter();
                 bp.type = 'bandpass';
-                bp.frequency.value = Math.min(p.freq * mult, ctx.sampleRate * 0.45);
+                bp.frequency.value = f * mult;
                 bp.Q.value = q;
                 const ng = ctx.createGain();
-                ng.gain.value = p.breath * g;
+                ng.gain.value = g;
                 noise.connect(bp);
                 bp.connect(ng);
-                ng.connect(am);
+                ng.connect(pea);
             }
 
-            am.connect(env);
-            osc.start(t0);
-            osc.stop(end + 0.02);
+            for (const o of oscs) { o.start(t0); o.stop(end + 0.02); }
             noise.start(t0);
             noise.stop(end + 0.02);
         }
@@ -525,7 +533,15 @@
             unlockAudio();
             if (!audioCtx) return;
             try {
-                whistle(audioCtx, audioCtx.currentTime);
+                if (WHISTLE_SOURCE === 'real' && whistleBuf) {
+                    const src = audioCtx.createBufferSource();
+                    src.buffer = whistleBuf;
+                    src.connect(audioCtx.destination);
+                    src.start();
+                    return;
+                }
+                prepareWhistle();
+                whistleSynth(audioCtx, audioCtx.currentTime);
             } catch (_) {}
         }
 
