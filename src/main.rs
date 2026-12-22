@@ -8,6 +8,7 @@ mod defmt_log;
 mod net_services;
 #[cfg(feature = "ota")]
 mod ota;
+mod watchdog;
 
 use defmt_rtt as _;
 use panic_probe as _;
@@ -39,7 +40,7 @@ use embassy_sync::{
     mutex::Mutex,
     watch::Watch,
 };
-use embassy_time::{Duration, Instant, Timer};
+use embassy_time::{with_timeout, Duration, Instant, Timer};
 #[cfg(feature = "usb-log")]
 use embassy_usb_logger::ReceiverHandler;
 use git_testament::git_testament_macros;
@@ -786,10 +787,69 @@ async fn blink_onboard(control: SharedControl, hold_led: bool) {
     control.0.lock().await.gpio_set(0, false).await;
 }
 
+// Check-in watchdog. Each required task stamps its own millisecond counter
+// every loop. `watchdog_task` feeds the 8 s hardware watchdog once a second
+// only while every required stamp is newer than WATCHDOG_DEADLINE_MS;
+// otherwise it stops feeding and the hardware watchdog resets the chip.
+// Required tasks are the ones whose loops are bounded: `board_task` and
+// `read_serial` (hardware) wait on a channel / UART read that can be idle for
+// a long time, so those waits have timeouts and still stamp. `heartbeat_task`
+// loops about once a second, `timer_task` (simulate) once a second.
+// Not required: `wifi_task` / `net_task` (driver runners with no loop of
+// ours), the `web_task` pool (blocks on accept when idle, or holds an SSE
+// stream), and DHCP/DNS/mDNS (block on recv). Stamps start at boot time so a
+// task that has not run yet is not stale. OTA flash writes feed the watchdog
+// themselves (ota.rs), so an upload cannot trip it.
+const WATCHDOG_DEADLINE_MS: u32 = 5_000;
+
+static CHECKIN_BOARD: portable_atomic::AtomicU32 = portable_atomic::AtomicU32::new(0);
+static CHECKIN_HEARTBEAT: portable_atomic::AtomicU32 = portable_atomic::AtomicU32::new(0);
+#[cfg(not(feature = "simulate"))]
+static CHECKIN_SERIAL: portable_atomic::AtomicU32 = portable_atomic::AtomicU32::new(0);
+#[cfg(feature = "simulate")]
+static CHECKIN_TIMER: portable_atomic::AtomicU32 = portable_atomic::AtomicU32::new(0);
+
+fn now_ms() -> u32 {
+    Instant::now().as_millis() as u32
+}
+
+fn check_in(slot: &portable_atomic::AtomicU32) {
+    slot.store(now_ms(), Ordering::Relaxed);
+}
+
+/// Call once at boot, before the tasks are spawned.
+fn checkins_init() {
+    check_in(&CHECKIN_BOARD);
+    check_in(&CHECKIN_HEARTBEAT);
+    #[cfg(not(feature = "simulate"))]
+    check_in(&CHECKIN_SERIAL);
+    #[cfg(feature = "simulate")]
+    check_in(&CHECKIN_TIMER);
+}
+
+/// Name of the first required task that has not checked in within the deadline.
+fn stale_task(now: u32) -> Option<&'static str> {
+    let required: [(&'static str, &portable_atomic::AtomicU32); 3] = [
+        ("board_task", &CHECKIN_BOARD),
+        ("heartbeat_task", &CHECKIN_HEARTBEAT),
+        #[cfg(not(feature = "simulate"))]
+        ("read_serial", &CHECKIN_SERIAL),
+        #[cfg(feature = "simulate")]
+        ("timer_task", &CHECKIN_TIMER),
+    ];
+    required
+        .iter()
+        .find(|(_, slot)| {
+            watchdog::is_stale(now, slot.load(Ordering::Relaxed), WATCHDOG_DEADLINE_MS)
+        })
+        .map(|(name, _)| *name)
+}
+
 /// Pico W onboard LED (CYW43 GPIO 0). Solid if the UI turned it on; otherwise a 1 Hz heartbeat.
 #[embassy_executor::task]
 async fn heartbeat_task(control: SharedControl, scoreboard: SharedScoreboard) -> ! {
     loop {
+        check_in(&CHECKIN_HEARTBEAT);
         let hold = {
             let mut s = scoreboard.0.lock().await;
             let was = s.running;
@@ -829,6 +889,7 @@ async fn board_task(
     #[cfg(not(feature = "simulate"))]
     let mut set_log: Option<(u8, u8, [u16; 4])> = None;
     loop {
+        check_in(&CHECKIN_BOARD);
         #[cfg(not(feature = "simulate"))]
         if pending_min == 0 && pending_sec == 0 {
             if let Some((rm, rs, p)) = set_log.take() {
@@ -847,7 +908,12 @@ async fn board_task(
         let cmd = if has_pending {
             receiver.try_receive().ok()
         } else {
-            Some(receiver.receive().await)
+            // Time-bounded so an idle command channel still lets the loop
+            // check in with the watchdog. A timeout is the same as no command.
+            match with_timeout(Duration::from_millis(500), receiver.receive()).await {
+                Ok(cmd) => Some(cmd),
+                Err(_) => None,
+            }
         };
 
         if let Some(cmd) = cmd {
@@ -1147,6 +1213,7 @@ async fn board_task(
 #[embassy_executor::task]
 async fn timer_task(scoreboard: SharedScoreboard) -> ! {
     loop {
+        check_in(&CHECKIN_TIMER);
         Timer::after_secs(1).await;
         let mut s = scoreboard.0.lock().await;
         if s.running {
@@ -1195,7 +1262,17 @@ async fn read_serial(
     let mut last_summary = Instant::now();
     log::info!("uart: UART1 38400 GP21 RX (GP20 TX)");
     loop {
-        match rx.read(&mut dma_buf).await {
+        // The scoreboard can be off or silent for long periods. Time out the
+        // read so this task still checks in with the watchdog while idle.
+        let read = match with_timeout(Duration::from_secs(1), rx.read(&mut dma_buf)).await {
+            Ok(r) => r,
+            Err(_) => {
+                check_in(&CHECKIN_SERIAL);
+                continue;
+            }
+        };
+        check_in(&CHECKIN_SERIAL);
+        match read {
             Ok(_) => {
                 let now = Instant::now();
                 if now.saturating_duration_since(last_summary).as_millis() >= 10_000 {
@@ -1351,8 +1428,23 @@ impl embassy_usb_logger::ReceiverHandler for BootCmd {
 
 #[embassy_executor::task]
 async fn watchdog_task(wdg: SharedWatchdog) -> ! {
+    // Feed only while every required task has checked in recently (see the
+    // check-in scheme above `heartbeat_task`). Log a stale task once, when it
+    // first goes stale, not every second.
+    let mut warned = false;
     loop {
-        wdg.lock().await.feed(Duration::from_secs(8));
+        match stale_task(now_ms()) {
+            None => {
+                warned = false;
+                wdg.lock().await.feed(Duration::from_secs(8));
+            }
+            Some(name) => {
+                if !warned {
+                    warned = true;
+                    log::warn!("watchdog: stale {}, letting the watchdog reset", name);
+                }
+            }
+        }
         Timer::after_secs(1).await;
     }
 }
@@ -1453,6 +1545,7 @@ async fn main(spawner: embassy_executor::Spawner) {
     wdg.pause_on_debug(true);
     wdg.start(Duration::from_secs(8));
     let watchdog = make_static!(Mutex<Cs, Watchdog>, Mutex::new(wdg));
+    checkins_init();
     spawner.spawn(watchdog_task(watchdog).unwrap());
     #[cfg(feature = "usb-log")]
     {

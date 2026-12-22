@@ -190,7 +190,21 @@
             justify-content: center;
             margin-bottom: 8px;
         }
-        .btn-buzzer { flex: 1 1 auto; font-size: 22px; font-weight: bold; letter-spacing: 1px; }
+        .buzzer-section { gap: 8px; }
+        .btn-buzzer { flex: 1 1 0; min-width: 0; min-height: 64px; font-size: 22px; font-weight: bold; letter-spacing: 1px; }
+        .btn-foul { background: #12304a; color: #6cc4ff; border-color: #1f4f78; }
+        /* Press-and-hold buttons: a fill sweeps across while held. */
+        .hold-btn { position: relative; overflow: hidden; isolation: isolate; -webkit-touch-callout: none; }
+        .hold-btn::before {
+            content: '';
+            position: absolute;
+            left: 0; top: 0; bottom: 0;
+            width: 0;
+            background: rgba(255, 214, 90, 0.8);
+            z-index: -1;
+        }
+        .hold-btn.holding::before { width: 100%; transition: width 700ms linear; }
+        .hold-btn.done::before { width: 100%; background: rgba(125, 255, 106, 0.45); }
         .status { text-align: center; color: #888; font-size: 12px; min-height: 16px; margin-top: 4px; }
         .status.err { color: #ff6a5a; }
         .dev-bar {
@@ -251,7 +265,7 @@
             <div class="timer-controls">
                 <button class="btn-success" id="btnStart">Start</button>
                 <button class="btn-danger" id="btnStop">Stop</button>
-                <button class="btn-warning" id="btnReset">Reset</button>
+                <button class="btn-warning hold-btn" id="btnReset" title="Hold to reset">Reset</button>
             </div>
         </div>
 
@@ -293,11 +307,12 @@
         </div>
 
         <div class="score-clear">
-            <button class="btn-warning" id="btnScoresZero">Reset score</button>
+            <button class="btn-warning hold-btn" id="btnScoresZero" title="Hold to reset score">Reset score</button>
         </div>
 
         <div class="buzzer-section">
             <button class="btn-danger btn-buzzer" id="btnBuzzer" type="button" aria-label="Sound buzzer">Buzzer</button>
+            <button class="btn-buzzer btn-foul" id="btnFoul" type="button" aria-label="Foul: sound buzzer and stop the clock">Foul</button>
         </div>
 
         <div class="status" id="status"></div>
@@ -429,6 +444,66 @@
             });
         }
 
+        // Destructive buttons need a press-and-hold of HOLD_MS. Lifting early or
+        // sliding more than 10 px cancels. A short tap only shows a hint.
+        const HOLD_MS = 700;
+        function onHold(el, fn) {
+            const label = el.textContent;
+            let timer = null;
+            let hintTimer = null;
+            let holding = false;
+            let startX = 0;
+            let startY = 0;
+            function cancel() {
+                if (timer) { clearTimeout(timer); timer = null; }
+                holding = false;
+                el.classList.remove('holding');
+            }
+            function hint() {
+                el.textContent = 'Hold to reset';
+                if (hintTimer) clearTimeout(hintTimer);
+                hintTimer = setTimeout(() => { el.textContent = label; hintTimer = null; }, 1200);
+            }
+            el.addEventListener('pointerdown', (e) => {
+                if (e.button != null && e.button !== 0) return;
+                e.preventDefault();
+                startX = e.clientX;
+                startY = e.clientY;
+                try { el.setPointerCapture(e.pointerId); } catch (_) {}
+                cancel();
+                if (hintTimer) { clearTimeout(hintTimer); hintTimer = null; el.textContent = label; }
+                el.classList.remove('done');
+                holding = true;
+                // Restart the fill animation from zero.
+                void el.offsetWidth;
+                el.classList.add('holding');
+                timer = setTimeout(() => {
+                    timer = null;
+                    holding = false;
+                    el.classList.remove('holding');
+                    el.classList.add('done');
+                    setTimeout(() => el.classList.remove('done'), 300);
+                    if (hintTimer) { clearTimeout(hintTimer); hintTimer = null; el.textContent = label; }
+                    fn();
+                }, HOLD_MS);
+            });
+            el.addEventListener('pointermove', (e) => {
+                if (!holding) return;
+                const dx = e.clientX - startX;
+                const dy = e.clientY - startY;
+                if (dx * dx + dy * dy > 100) cancel();
+            });
+            function end(e, early) {
+                if (e) { e.preventDefault(); e.stopPropagation(); }
+                if (holding && early) hint();
+                cancel();
+            }
+            el.addEventListener('pointerup', (e) => end(e, true));
+            el.addEventListener('pointercancel', (e) => end(e, false));
+            el.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); });
+            el.addEventListener('contextmenu', (e) => e.preventDefault());
+        }
+
         function bind(id, path) {
             onTap(document.getElementById(id), () => {
                 post(path).catch(showErr);
@@ -463,7 +538,7 @@
         bindScore('btnHomeDec', 'home', -1, '/api/ctrl/home-dec');
         bindScore('btnAwayInc', 'away', 1, '/api/ctrl/away-inc');
         bindScore('btnAwayDec', 'away', -1, '/api/ctrl/away-dec');
-        onTap(document.getElementById('btnScoresZero'), () => {
+        onHold(document.getElementById('btnScoresZero'), () => {
             const prevHome = home;
             const prevAway = away;
             home = 0;
@@ -484,6 +559,14 @@
         bind('btnLedOn', '/led/on');
         bind('btnLedOff', '/led/off');
         bind('btnBuzzer', '/api/ctrl/aux');
+        // Foul: stop the clock, then sound the buzzer. /api/ctrl/stop only
+        // pulses when the clock is running, so a foul on a stopped clock
+        // never starts it.
+        onTap(document.getElementById('btnFoul'), () => {
+            post('/api/ctrl/stop')
+                .then(() => post('/api/ctrl/aux'))
+                .catch(showErr);
+        });
         document.querySelectorAll('.timer-preset-group button').forEach((el) => {
             onTap(el, () => {
                 const min = Number(el.dataset.min);
@@ -506,7 +589,7 @@
             btn.setAttribute('aria-expanded', open ? 'true' : 'false');
         });
 
-        onTap(document.getElementById('btnReset'), () => {
+        onHold(document.getElementById('btnReset'), () => {
             const live = document.getElementById('modeBadge').dataset.sim === '0';
             if (live) {
                 post('/api/ctrl/reset').catch(showErr);
