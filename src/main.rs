@@ -105,6 +105,29 @@ const WEB_TASK_POOL_SIZE: usize = 12;
 const MAX_EVENT_STREAMS: usize = 4;
 const NET_SOCKETS: usize = WEB_TASK_POOL_SIZE + 5;
 const PULSE_MS: u64 = 50;
+/// Repeated min/sec pulses while setting the clock. Slower than button
+/// pulses so the board registers every step of the train.
+const SET_PULSE_ON_MS: u64 = 100;
+const SET_PULSE_OFF_MS: u64 = 100;
+
+/// High time and trailing low time of one GPIO pulse.
+#[derive(Clone, Copy)]
+struct PulseTiming {
+    on_ms: u64,
+    off_ms: u64,
+}
+
+/// Single button presses: start/stop, scores, reset, clear, aux, and the
+/// stop pulse before a set.
+const BUTTON_PULSE: PulseTiming = PulseTiming {
+    on_ms: PULSE_MS,
+    off_ms: PULSE_MS,
+};
+/// Min/sec pulses of a set-timer train (manual set and the presets).
+const SET_PULSE: PulseTiming = PulseTiming {
+    on_ms: SET_PULSE_ON_MS,
+    off_ms: SET_PULSE_OFF_MS,
+};
 const PORTAL_URL: &str = "http://192.168.0.1/";
 const UI_HTML: &str = include_str!("../index.html");
 const APPLE_SUCCESS: &str = "<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>";
@@ -167,6 +190,18 @@ struct Io {
     sec_dec: Output<'static>,
     clear: Output<'static>,
     aux: Output<'static>,
+}
+
+impl Io {
+    /// Enable the pad pull-down on every pulse line (GP1–GP11, GP13).
+    fn hold_pulldowns(&self) {
+        for pin in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13] {
+            embassy_rp::pac::PADS_BANK0.gpio(pin).modify(|w| {
+                w.set_pde(true);
+                w.set_pue(false);
+            });
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -770,12 +805,16 @@ impl EventSource for StatusEvents {
 }
 
 async fn pulse(pin: &mut Output<'static>) {
+    pulse_with(pin, BUTTON_PULSE).await;
+}
+
+async fn pulse_with(pin: &mut Output<'static>, timing: PulseTiming) {
     pin.set_high();
-    Timer::after_millis(PULSE_MS).await;
+    Timer::after_millis(timing.on_ms).await;
     pin.set_low();
     // Hold low before the next pulse so back-to-back trains (set-timer
     // min/sec) give the board a distinct edge each time.
-    Timer::after_millis(PULSE_MS).await;
+    Timer::after_millis(timing.off_ms).await;
 }
 
 async fn blink_onboard(control: SharedControl, hold_led: bool) {
@@ -1117,13 +1156,22 @@ async fn board_task(
                     }
                     #[cfg(not(feature = "simulate"))]
                     {
-                        // Min/sec pulses take up to ~8 s. A running clock would
+                        // Min/sec pulses take up to ~30 s. A running clock would
                         // tick during that train and land off-target, so freeze
                         // first, then snapshot UART.
                         let pulse_stop =
                             scoreboard.0.lock().await.start_stop_pulse_for(Some(false));
                         if pulse_stop {
                             pulse(&mut io.start).await;
+                        }
+                        // Hold "stopped" as the desired run state for the whole
+                        // train, even when no stop pulse was needed. Our own
+                        // min/sec pulses change UART MM:SS, which makes the
+                        // UART-derived `running` look true on a stopped clock.
+                        {
+                            let mut s = scoreboard.0.lock().await;
+                            s.pending_running = Some(false);
+                            s.pending_at = Some(Instant::now());
                         }
                         let s = scoreboard.0.lock().await;
                         pending_min = min as i16 - s.minutes as i16;
@@ -1166,39 +1214,58 @@ async fn board_task(
         } else if pending_min != 0 || pending_sec != 0 {
             #[cfg(not(feature = "simulate"))]
             {
-                // A /start (or physical start) mid-sequence would let the
-                // clock tick again; freeze before more min/sec pulses.
+                // A /start mid-sequence would let the clock tick again;
+                // freeze before more min/sec pulses. Only a start requested
+                // through the API shows up as pending `Some(true)`. UART
+                // `running` is not trusted here: the set pulses themselves
+                // change MM:SS, so it reads running on a stopped clock, and
+                // re-stopping on it would toggle GP1 and start the clock.
                 // Do not recompute deltas from UART here: confirmation lags
                 // and would double-count pulses already emitted.
-                if scoreboard.0.lock().await.start_stop_pulse_for(Some(false)) {
+                let restart = {
+                    let mut s = scoreboard.0.lock().await;
+                    s.refresh_running();
+                    if s.pending_running == Some(true) {
+                        let pulse_needed = s.start_stop_pulse_for(Some(false));
+                        pulse_needed
+                    } else {
+                        // Keep "stopped" pending so the 2 s pending timeout
+                        // cannot expose the UART-derived running flag, and so
+                        // a /stop during the train does not pulse.
+                        s.pending_running = Some(false);
+                        s.pending_at = Some(Instant::now());
+                        false
+                    }
+                };
+                if restart {
                     pulse(&mut io.start).await;
                     log::info!("timer: set re-stop pulse");
                     continue;
                 }
             }
             if pending_min > 0 {
-                pulse(&mut io.min_inc).await;
+                pulse_with(&mut io.min_inc, SET_PULSE).await;
                 pending_min -= 1;
                 #[cfg(not(feature = "simulate"))]
                 if let Some((_, _, p)) = set_log.as_mut() {
                     p[0] += 1;
                 }
             } else if pending_min < 0 {
-                pulse(&mut io.min_dec).await;
+                pulse_with(&mut io.min_dec, SET_PULSE).await;
                 pending_min += 1;
                 #[cfg(not(feature = "simulate"))]
                 if let Some((_, _, p)) = set_log.as_mut() {
                     p[1] += 1;
                 }
             } else if pending_sec > 0 {
-                pulse(&mut io.sec_inc).await;
+                pulse_with(&mut io.sec_inc, SET_PULSE).await;
                 pending_sec -= 1;
                 #[cfg(not(feature = "simulate"))]
                 if let Some((_, _, p)) = set_log.as_mut() {
                     p[2] += 1;
                 }
             } else if pending_sec < 0 {
-                pulse(&mut io.sec_dec).await;
+                pulse_with(&mut io.sec_dec, SET_PULSE).await;
                 pending_sec += 1;
                 #[cfg(not(feature = "simulate"))]
                 if let Some((_, _, p)) = set_log.as_mut() {
@@ -1518,6 +1585,26 @@ async fn web_task(
 async fn main(spawner: embassy_executor::Spawner) {
     let p = embassy_rp::init(Default::default());
 
+    // Drive every pulse line low before Wi-Fi comes up. Until a pin is an
+    // output it is an input held by the pad pull-down, so configure the
+    // outputs first and keep the pull-down on, so the line stays low
+    // whenever the pin is not driven (reset, bootloader, before this point).
+    let io = Io {
+        start: Output::new(p.PIN_1, Level::Low),
+        home_inc: Output::new(p.PIN_2, Level::Low),
+        home_dec: Output::new(p.PIN_3, Level::Low),
+        away_inc: Output::new(p.PIN_4, Level::Low),
+        away_dec: Output::new(p.PIN_5, Level::Low),
+        reset: Output::new(p.PIN_6, Level::Low),
+        min_inc: Output::new(p.PIN_7, Level::Low),
+        min_dec: Output::new(p.PIN_8, Level::Low),
+        sec_inc: Output::new(p.PIN_9, Level::Low),
+        sec_dec: Output::new(p.PIN_10, Level::Low),
+        clear: Output::new(p.PIN_11, Level::Low),
+        aux: Output::new(p.PIN_13, Level::Low),
+    };
+    io.hold_pulldowns();
+
     #[cfg(not(feature = "usb-log"))]
     defmt_log::init();
 
@@ -1639,21 +1726,6 @@ async fn main(spawner: embassy_executor::Spawner) {
     spawner.spawn(net_services::dhcp_task(stack).unwrap());
     spawner.spawn(net_services::dns_task(stack).unwrap());
     spawner.spawn(net_services::mdns_task(stack).unwrap());
-
-    let io = Io {
-        start: Output::new(p.PIN_1, Level::Low),
-        home_inc: Output::new(p.PIN_2, Level::Low),
-        home_dec: Output::new(p.PIN_3, Level::Low),
-        away_inc: Output::new(p.PIN_4, Level::Low),
-        away_dec: Output::new(p.PIN_5, Level::Low),
-        reset: Output::new(p.PIN_6, Level::Low),
-        min_inc: Output::new(p.PIN_7, Level::Low),
-        min_dec: Output::new(p.PIN_8, Level::Low),
-        sec_inc: Output::new(p.PIN_9, Level::Low),
-        sec_dec: Output::new(p.PIN_10, Level::Low),
-        clear: Output::new(p.PIN_11, Level::Low),
-        aux: Output::new(p.PIN_13, Level::Low),
-    };
 
     let channel = make_static!(Channel<Cs, Command, 8>, Channel::new());
 

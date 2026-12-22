@@ -84,7 +84,7 @@
   <tr><td><code>dhcp_task</code> / <code>dns_task</code> / <code>mdns_task</code></td><td>Leases <code>.10</code>–<code>.17</code>, DNS hijack, <code>scoreboard.local</code>.</td></tr>
   <tr><td><code>read_serial</code></td><td>Hardware only. UART1 GP21, 38400, read one byte at a time through <code>ClockFramer</code>. Parses <code>60 | chk | unk0 | MM | SS | unk1</code> and calls <code>set_clock</code>. A frame that fails the range check is rescanned; a time jump over <code>JUMP_TOLERANCE_S</code> (2 s) is held until the next frame confirms it. The read times out after 1 s so the task can check in with the watchdog.</td></tr>
   <tr><td><code>timer_task</code></td><td>Simulate only. Once a second, decrements the software clock while <code>running</code>.</td></tr>
-  <tr><td><code>board_task</code></td><td>50 ms GPIO pulses (GP1–GP11, GP13) and Pico-side scores. Commands arrive on a channel of 8.</td></tr>
+  <tr><td><code>board_task</code></td><td>GPIO pulses on GP1–GP11, GP13 (50 ms on / 50 ms off; set-timer min/sec trains 100 ms on / 100 ms off) and Pico-side scores. All pulse lines are driven low right after startup, with the pad pull-downs enabled. Commands arrive on a channel of 8.</td></tr>
   <tr><td><code>heartbeat_task</code></td><td>Onboard LED (CYW43 gpio 0). Also refreshes <code>running</code> about once a second.</td></tr>
   <tr><td><code>web_task</code> × 12</td><td>HTTP on port 80. One request per TCP connection (<code>Connection: close</code>). Nagle is off.</td></tr>
   <tr><td><code>watchdog_task</code></td><td>Feeds the 8 s watchdog once a second, only while <code>board_task</code>, <code>heartbeat_task</code>, and <code>read_serial</code> (<code>timer_task</code> in simulate) have each checked in within the last 5 s. Otherwise it stops feeding and the hardware watchdog resets the Pico.</td></tr>
@@ -136,7 +136,7 @@
   <div class="arrow">↓</div>
   <div class="step"><strong>Command channel</strong><span>The route enqueues a <code>Command</code> and returns <code>OK</code>. <code>board_task</code> is the only task that pulses pins.</span></div>
   <div class="arrow">↓</div>
-  <div class="step"><strong>GPIO, 50 ms</strong><span>Start/stop is GP1, a toggle. Hardware pulses it only when UART <code>running</code> (or a pending desired state from a recent pulse) disagrees with the request. A second <code>/start</code> before the next UART tick does not pulse again. <code>/api/timer/set</code> stops a running clock before the min/sec pulse train.</span></div>
+  <div class="step"><strong>GPIO, 50 ms</strong><span>Start/stop is GP1, a toggle. Hardware pulses it only when UART <code>running</code> (or a pending desired state from a recent pulse) disagrees with the request. A second <code>/start</code> before the next UART tick does not pulse again. <code>/api/timer/set</code> (manual set and the 6:00 / 7:30 presets) stops a running clock before the min/sec pulse train, then pulses min/sec at 100 ms on / 100 ms off. During the train it keeps "stopped" as the pending run state, since the set pulses change UART MM:SS; it re-stops only if a <code>/start</code> arrives mid-train.</span></div>
   <div class="arrow">↓</div>
   <div class="step"><strong>Back through the event path</strong><span>Scores and the LED publish as soon as the Pico value changes. The clock publishes only when a later UART frame (or the simulate tick) shows the new MM:SS.</span></div>
 </div>
