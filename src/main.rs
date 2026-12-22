@@ -1106,7 +1106,10 @@ async fn read_serial(
     mut rx: embassy_rp::uart::UartRx<'static, embassy_rp::uart::Async>,
     scoreboard: SharedScoreboard,
 ) -> ! {
-    let mut dma_buf = [0u8; 32];
+    // One byte per read: embassy-rp `read` only returns once the buffer is
+    // full, so a larger buffer would hold finished frames until it filled.
+    // The RX FIFO covers the gap between reads at 38400.
+    let mut dma_buf = [0u8; 1];
     let mut packet_buf = [0u8; PACKET_LEN];
     let mut buf_idx = 0usize;
     let mut last_logged = [0u8; PACKET_LEN];
