@@ -25,7 +25,10 @@ fn main() -> ! {
     let active_offset = config.active.offset();
     let start = embassy_rp::flash::FLASH_BASE as u32 + active_offset;
     let bl: BootLoader = BootLoader::prepare(config);
-    defmt::info!("embassy-boot ready active=0x{:08x}", start);
+    defmt::info!(
+        "boot: embassy-boot ready, jumping to active=0x{:08x}",
+        start
+    );
 
     // WatchdogFlash leaves the 8s WD running. Stop it so the app can start
     // its own feeder; a leftover WD resets before cyw43/WiFi come up.
