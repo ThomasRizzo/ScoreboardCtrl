@@ -111,7 +111,7 @@
         }
         button {
             padding: 10px 14px;
-            font-size: 14px;
+            font-size: 18px;
             min-height: 44px;
             border: 1px solid #333;
             border-radius: 6px;
@@ -128,10 +128,10 @@
             color: #eee;
         }
         button:active { opacity: 0.75; }
-        .btn-primary { background: #3a3a42; color: #ffb000; border-color: #554400; }
-        .btn-success { background: #1a3a18; color: #7dff6a; border-color: #2a5a22; }
-        .btn-danger { background: #3a1210; color: #ff6a5a; border-color: #5a2018; }
-        .btn-warning { background: #3a2a08; color: #ffb000; border-color: #5a4400; }
+        .btn-primary { background: #2f2f38; color: #ffd147; border-color: #9e7c18; }
+        .btn-success { background: #183d16; color: #a4ff96; border-color: #3f8a34; }
+        .btn-danger { background: #421210; color: #ff9488; border-color: #8f3226; }
+        .btn-warning { background: #3d2b06; color: #ffd147; border-color: #94700c; }
         .btn-led { background: #2a2a30; color: #bbb; }
         .timer-set-group {
             display: flex;
@@ -144,6 +144,11 @@
             gap: 8px;
             justify-content: center;
             margin-top: 8px;
+        }
+        .timer-preset-group button {
+            font-size: 24px;
+            padding: 6px 14px;
+            font-variant-numeric: tabular-nums;
         }
         .input-group {
             display: flex;
@@ -184,7 +189,7 @@
             margin: 4px 0 8px;
         }
         .score-controls { display: flex; gap: 8px; justify-content: center; }
-        .btn-score { flex: 0 0 48px; width: 48px; height: 48px; min-height: 48px; font-size: 26px; padding: 0; }
+        .btn-score { flex: 0 0 48px; width: 48px; height: 48px; min-height: 48px; font-size: 30px; padding: 0; }
         .score-clear {
             display: flex;
             justify-content: center;
@@ -200,8 +205,8 @@
             margin-bottom: 8px;
         }
         .buzzer-section { gap: 8px; }
-        .btn-buzzer { flex: 1 1 0; min-width: 0; min-height: 64px; font-size: 22px; font-weight: bold; letter-spacing: 1px; }
-        .btn-foul { background: #12304a; color: #6cc4ff; border-color: #1f4f78; }
+        .btn-buzzer { flex: 1 1 0; min-width: 0; min-height: 64px; font-size: 26px; font-weight: bold; letter-spacing: 1px; }
+        .btn-foul { background: #113250; color: #9ad9ff; border-color: #357ab5; }
         /* Press-and-hold buttons: a fill sweeps across while held. */
         .hold-btn { position: relative; overflow: hidden; isolation: isolate; -webkit-touch-callout: none; }
         .hold-btn::before {
