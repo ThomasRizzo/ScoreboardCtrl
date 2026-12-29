@@ -28,18 +28,30 @@
             box-shadow:
                 inset 0 1px 0 #5a5a62,
                 0 10px 28px rgba(0, 0, 0, 0.55);
-            padding: 12px 14px 16px;
+            padding: 8px 14px 16px;
             max-width: 900px;
             width: 100%;
             position: relative;
         }
+        .top-banner {
+            position: relative;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            min-height: 36px;
+            margin-bottom: 8px;
+        }
         h1 {
             text-align: center;
             color: #f4f4f4;
-            margin-bottom: 2px;
+            margin: 0;
             font-size: 18px;
+            line-height: 1;
             letter-spacing: 3px;
             text-transform: uppercase;
+        }
+        .dev-meta {
+            margin-top: 8px;
         }
         .badge {
             text-align: center;
@@ -47,25 +59,26 @@
             font-weight: 700;
             letter-spacing: 1px;
             text-transform: uppercase;
-            margin-bottom: 8px;
-            color: #888;
+            margin-top: 4px;
+            color: #666;
         }
-        .badge.sim { color: #ffb000; }
+        .badge.sim { color: #d4a84b; }
         .url-hint {
             text-align: center;
-            font-size: 12px;
-            color: #777;
-            margin-bottom: 8px;
+            font-size: 11px;
+            color: #666;
+            margin-bottom: 2px;
         }
-        .url-hint a { color: #ffb000; font-weight: 700; text-decoration: none; }
-        /* Icon-only refresh, inset in the panel's upper right corner. */
+        .url-hint a { color: #9a8042; font-weight: 700; text-decoration: none; }
+        /* Icon-only refresh, aligned with the title in the slim top banner. */
         .refresh-link {
             position: absolute;
-            top: 10px;
-            right: 10px;
+            top: 50%;
+            right: 0;
+            transform: translateY(-50%);
             z-index: 10;
-            width: 44px;
-            height: 44px;
+            width: 36px;
+            height: 36px;
             display: flex;
             align-items: center;
             justify-content: center;
@@ -78,7 +91,7 @@
             touch-action: manipulation;
         }
         .refresh-link:active { opacity: 0.75; }
-        .refresh-link svg { width: 24px; height: 24px; display: block; }
+        .refresh-link svg { width: 20px; height: 20px; display: block; }
         .refresh-link.spinning svg { animation: refresh-spin 600ms linear infinite; }
         @keyframes refresh-spin { to { transform: rotate(360deg); } }
         .timer-section, .timer-set-section {
@@ -111,7 +124,7 @@
         }
         button {
             padding: 10px 14px;
-            font-size: 14px;
+            font-size: 18px;
             min-height: 44px;
             border: 1px solid #333;
             border-radius: 6px;
@@ -128,36 +141,124 @@
             color: #eee;
         }
         button:active { opacity: 0.75; }
-        .btn-primary { background: #3a3a42; color: #ffb000; border-color: #554400; }
-        .btn-success { background: #1a3a18; color: #7dff6a; border-color: #2a5a22; }
-        .btn-danger { background: #3a1210; color: #ff6a5a; border-color: #5a2018; }
-        .btn-warning { background: #3a2a08; color: #ffb000; border-color: #5a4400; }
+        .btn-primary { background: #2f2f38; color: #ffd147; border-color: #9e7c18; }
+        .btn-success { background: #183d16; color: #a4ff96; border-color: #3f8a34; }
+        .btn-danger { background: #421210; color: #ff9488; border-color: #8f3226; }
+        .btn-warning { background: #3d2b06; color: #ffd147; border-color: #94700c; }
         .btn-led { background: #2a2a30; color: #bbb; }
-        .timer-set-group {
-            display: flex;
-            gap: 20px;
-            align-items: center;
-            justify-content: center;
-        }
         .timer-preset-group {
             display: flex;
             gap: 8px;
             justify-content: center;
-            margin-top: 8px;
+            flex-wrap: nowrap;
         }
-        .input-group {
+        .timer-preset-group button {
+            font-size: 24px;
+            padding: 6px 8px;
+            font-variant-numeric: tabular-nums;
+        }
+        .timer-preset-group .btn-custom {
+            font-size: 18px;
+        }
+        .custom-modal {
+            position: fixed;
+            inset: 0;
+            z-index: 100;
+            background: rgba(8, 8, 10, 0.97);
             display: flex;
-            flex-direction: row;
+            flex-direction: column;
+            justify-content: center;
             align-items: center;
-            gap: 6px;
+            padding: 16px;
         }
-        .input-group label {
-            font-size: 18px; font-weight: 700; color: #aaa;
+        .custom-modal[hidden] { display: none; }
+        .custom-modal-panel {
+            width: 100%;
+            max-width: 400px;
+            background: linear-gradient(180deg, #24242a 0%, #121216 32%, #0a0a0c 100%);
+            border: 2px solid #33333c;
+            border-radius: 18px;
+            padding: 18px 16px;
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+            box-shadow: 0 16px 40px rgba(0, 0, 0, 0.75);
         }
-        .input-group input {
-            padding: 8px; border: 1px solid #333; border-radius: 4px; font-size: 20px; width: 64px;
-            background: #111; color: #ffb000; font-family: "Courier New", monospace; font-weight: 700;
+        .custom-modal-title {
             text-align: center;
+            font-size: 16px;
+            font-weight: 700;
+            letter-spacing: 3px;
+            text-transform: uppercase;
+            color: #f4f4f4;
+        }
+        .custom-display-box {
+            background: #050506;
+            border: 1px solid #2c2c34;
+            border-radius: 12px;
+            padding: 14px 10px 10px;
+            text-align: center;
+        }
+        .custom-time-display {
+            font-size: clamp(54px, 17vw, 72px);
+            display: block;
+        }
+        .custom-time-labels {
+            display: flex;
+            justify-content: center;
+            gap: 64px;
+            margin-top: 6px;
+            font-size: 12px;
+            font-weight: 700;
+            letter-spacing: 2px;
+            text-transform: uppercase;
+            color: #888;
+        }
+        .custom-error {
+            min-height: 18px;
+            text-align: center;
+            font-size: 14px;
+            font-weight: 700;
+            color: #ff9488;
+        }
+        .custom-keypad {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 10px;
+        }
+        .custom-keypad button {
+            min-height: 64px;
+            font-size: 32px;
+            padding: 0;
+            border-radius: 10px;
+            background: #282830;
+            color: #ffffff;
+            border-color: #565664;
+            font-variant-numeric: tabular-nums;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .custom-keypad .key-clear {
+            font-size: 18px;
+            background: #3d2b06;
+            color: #ffd147;
+            border-color: #94700c;
+        }
+        .custom-keypad .key-back {
+            font-size: 28px;
+            background: #2f2f38;
+            color: #ffd147;
+            border-color: #705c1c;
+        }
+        .custom-actions {
+            display: flex;
+            gap: 10px;
+        }
+        .custom-actions button {
+            min-height: 58px;
+            font-size: 22px;
+            border-radius: 10px;
         }
         .scores-section {
             display: grid;
@@ -184,7 +285,7 @@
             margin: 4px 0 8px;
         }
         .score-controls { display: flex; gap: 8px; justify-content: center; }
-        .btn-score { flex: 0 0 48px; width: 48px; height: 48px; min-height: 48px; font-size: 26px; padding: 0; }
+        .btn-score { flex: 0 0 60px; width: 60px; height: 60px; min-height: 60px; font-size: 38px; line-height: 1; display: flex; align-items: center; justify-content: center; padding: 0; }
         .score-clear {
             display: flex;
             justify-content: center;
@@ -200,8 +301,8 @@
             margin-bottom: 8px;
         }
         .buzzer-section { gap: 8px; }
-        .btn-buzzer { flex: 1 1 0; min-width: 0; min-height: 64px; font-size: 22px; font-weight: bold; letter-spacing: 1px; }
-        .btn-foul { background: #12304a; color: #6cc4ff; border-color: #1f4f78; }
+        .btn-buzzer { flex: 1 1 0; min-width: 0; min-height: 64px; font-size: 26px; font-weight: bold; letter-spacing: 1px; }
+        .btn-foul { background: #113250; color: #9ad9ff; border-color: #357ab5; }
         /* Press-and-hold buttons: a fill sweeps across while held. */
         .hold-btn { position: relative; overflow: hidden; isolation: isolate; -webkit-touch-callout: none; }
         .hold-btn::before {
@@ -260,19 +361,15 @@
 </head>
 <body>
     <div class="container">
-        <a class="refresh-link" id="btnRefresh" href="http://192.168.0.1/" aria-label="Refresh" title="Refresh">
-            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M20 12a8 8 0 1 1-2.34-5.66"/>
-                <path d="M20 4v5h-5"/>
-            </svg>
-        </a>
-        <h1>Scoreboard</h1>
-        <p class="url-hint">
-            <a href="http://192.168.0.1/" target="_blank" rel="noopener">http://192.168.0.1</a>
-            ·
-            <a href="http://scoreboard.local/" target="_blank" rel="noopener">scoreboard.local</a>
-        </p>
-        <div class="badge" id="modeBadge">connecting…</div>
+        <div class="top-banner">
+            <h1>Scoreboard</h1>
+            <a class="refresh-link" id="btnRefresh" href="http://192.168.0.1/" aria-label="Refresh" title="Refresh">
+                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M20 12a8 8 0 1 1-2.34-5.66"/>
+                    <path d="M20 4v5h-5"/>
+                </svg>
+            </a>
+        </div>
 
         <div class="timer-section">
             <div class="led amber timer-display" id="timerDisplay">07:30</div>
@@ -284,20 +381,10 @@
         </div>
 
         <div class="timer-set-section">
-            <div class="timer-set-group">
-                <div class="input-group">
-                    <input type="number" id="inputMinutes" min="0" max="99" value="7" inputmode="numeric" aria-label="minutes">
-                    <label for="inputMinutes">m</label>
-                </div>
-                <div class="input-group">
-                    <input type="number" id="inputSeconds" min="0" max="59" value="30" inputmode="numeric" aria-label="seconds">
-                    <label for="inputSeconds">s</label>
-                </div>
-                <button class="btn-warning" id="btnSetTimer" type="button">Set</button>
-            </div>
             <div class="timer-preset-group">
                 <button class="btn-primary" type="button" data-min="6" data-sec="0">6:00</button>
                 <button class="btn-primary" type="button" data-min="7" data-sec="30">7:30</button>
+                <button class="btn-warning btn-custom" id="btnCustomTime" type="button">Custom</button>
             </div>
         </div>
 
@@ -334,6 +421,14 @@
         <div class="dev-bar">
             <button type="button" class="btn-dev" id="btnDev" aria-expanded="false">Dev</button>
         </div>
+        <div class="dev-meta">
+            <p class="url-hint">
+                <a href="http://192.168.0.1/" target="_blank" rel="noopener">http://192.168.0.1</a>
+                ·
+                <a href="http://scoreboard.local/" target="_blank" rel="noopener">scoreboard.local</a>
+            </p>
+            <div class="badge" id="modeBadge">connecting…</div>
+        </div>
         <div id="devPanel" class="dev-panel" hidden>
             <div class="led-section">
                 <h2>Onboard LED</h2>
@@ -353,6 +448,35 @@
             </div>
         </div>
         <p class="build" id="buildInfo"></p>
+    </div>
+
+    <div class="custom-modal" id="customTimeModal" role="dialog" aria-modal="true" aria-labelledby="customModalTitle" hidden>
+        <div class="custom-modal-panel">
+            <div class="custom-modal-title" id="customModalTitle">Custom Time</div>
+            <div class="custom-display-box">
+                <div class="led amber custom-time-display" id="customTimeDisplay">07:30</div>
+                <div class="custom-time-labels"><span>Min</span><span>Sec</span></div>
+            </div>
+            <div class="custom-error" id="customTimeError" aria-live="polite"></div>
+            <div class="custom-keypad" id="customKeypad">
+                <button type="button" data-digit="1">1</button>
+                <button type="button" data-digit="2">2</button>
+                <button type="button" data-digit="3">3</button>
+                <button type="button" data-digit="4">4</button>
+                <button type="button" data-digit="5">5</button>
+                <button type="button" data-digit="6">6</button>
+                <button type="button" data-digit="7">7</button>
+                <button type="button" data-digit="8">8</button>
+                <button type="button" data-digit="9">9</button>
+                <button type="button" class="key-clear" id="btnCustomClear">Clear</button>
+                <button type="button" data-digit="0">0</button>
+                <button type="button" class="key-back" id="btnCustomBack" aria-label="Backspace">&#9003;</button>
+            </div>
+            <div class="custom-actions">
+                <button type="button" class="btn-danger" id="btnCustomCancel">Cancel</button>
+                <button type="button" class="btn-success" id="btnCustomSet">OK</button>
+            </div>
+        </div>
     </div>
     <script>
         const PERIOD_MIN = 7;
@@ -551,10 +675,10 @@
 
         function pad(n) { return String(n).padStart(2, '0'); }
         function fmt(min, sec) { return pad(min) + ':' + pad(sec); }
+        let selectedMin = PERIOD_MIN;
+        let selectedSec = PERIOD_SEC;
         function readSet() {
-            const min = Math.max(0, Math.min(99, parseInt(document.getElementById('inputMinutes').value, 10) || 0));
-            const sec = Math.max(0, Math.min(59, parseInt(document.getElementById('inputSeconds').value, 10) || 0));
-            return { min, sec };
+            return { min: selectedMin, sec: selectedSec };
         }
 
         function renderScores() {
@@ -729,18 +853,105 @@
                 .then(() => post('/api/ctrl/aux'))
                 .catch(showErr);
         });
-        document.querySelectorAll('.timer-preset-group button').forEach((el) => {
+        document.querySelectorAll('.timer-preset-group button[data-min]').forEach((el) => {
             onTap(el, () => {
                 const min = Number(el.dataset.min);
                 const sec = Number(el.dataset.sec);
-                document.getElementById('inputMinutes').value = min;
-                document.getElementById('inputSeconds').value = sec;
+                selectedMin = min;
+                selectedSec = sec;
                 post('/api/timer/set/' + min + '/' + sec).catch(showErr);
             });
         });
-        onTap(document.getElementById('btnSetTimer'), () => {
-            const { min, sec } = readSet();
-            post('/api/timer/set/' + min + '/' + sec).catch(showErr);
+
+        const customModal = document.getElementById('customTimeModal');
+        const customDisplay = document.getElementById('customTimeDisplay');
+        const customError = document.getElementById('customTimeError');
+        const btnCustomSet = document.getElementById('btnCustomSet');
+        let customDigits = '';
+        let customFresh = true;
+
+        function parseCustomDigits() {
+            const padded = customDigits.padStart(4, '0');
+            return {
+                min: parseInt(padded.slice(0, 2), 10),
+                sec: parseInt(padded.slice(2, 4), 10),
+            };
+        }
+        function renderCustomDisplay() {
+            const { min, sec } = parseCustomDigits();
+            customDisplay.textContent = fmt(min, sec);
+            if (sec > 59) {
+                customError.textContent = 'Seconds must be 00–59';
+                btnCustomSet.disabled = true;
+                btnCustomSet.style.opacity = '0.45';
+            } else {
+                customError.textContent = '';
+                btnCustomSet.disabled = false;
+                btnCustomSet.style.opacity = '';
+            }
+        }
+        function openCustomModal() {
+            customDigits = pad(selectedMin) + pad(selectedSec);
+            customFresh = true;
+            renderCustomDisplay();
+            customModal.removeAttribute('hidden');
+        }
+        function closeCustomModal() {
+            customModal.setAttribute('hidden', '');
+        }
+        function pushCustomDigit(d) {
+            if (customFresh) {
+                customDigits = '';
+                customFresh = false;
+            }
+            if (customDigits.length >= 4) return;
+            customDigits += d;
+            renderCustomDisplay();
+        }
+        function commitCustomTime() {
+            const { min, sec } = parseCustomDigits();
+            if (sec > 59) return;
+            selectedMin = Math.max(0, Math.min(99, min));
+            selectedSec = Math.max(0, Math.min(59, sec));
+            closeCustomModal();
+            post('/api/timer/set/' + selectedMin + '/' + selectedSec).catch(showErr);
+        }
+
+        onTap(document.getElementById('btnCustomTime'), openCustomModal);
+        onTap(document.getElementById('btnCustomCancel'), closeCustomModal);
+        onTap(btnCustomSet, commitCustomTime);
+        document.getElementById('btnCustomClear').addEventListener('click', () => {
+            customDigits = '';
+            customFresh = false;
+            renderCustomDisplay();
+        });
+        document.getElementById('btnCustomBack').addEventListener('click', () => {
+            if (customFresh) {
+                customDigits = '';
+                customFresh = false;
+            } else {
+                customDigits = customDigits.slice(0, -1);
+            }
+            renderCustomDisplay();
+        });
+        document.querySelectorAll('#customKeypad button[data-digit]').forEach((el) => {
+            el.addEventListener('click', () => pushCustomDigit(el.dataset.digit));
+        });
+        customModal.addEventListener('click', (e) => {
+            if (e.target === customModal) closeCustomModal();
+        });
+        document.addEventListener('keydown', (e) => {
+            if (customModal.hasAttribute('hidden')) return;
+            if (e.key === 'Escape') { closeCustomModal(); }
+            else if (e.key === 'Enter') { commitCustomTime(); }
+            else if (e.key === 'Backspace') {
+                e.preventDefault();
+                customDigits = customFresh ? '' : customDigits.slice(0, -1);
+                customFresh = false;
+                renderCustomDisplay();
+            } else if (/^[0-9]$/.test(e.key)) {
+                pushCustomDigit(e.key);
+            }
         });
         document.getElementById('btnDev').addEventListener('click', () => {
             const panel = document.getElementById('devPanel');
@@ -766,7 +977,19 @@
                 .catch(showErr);
         });
 
+        let initialBuild = null;
+        let reloadingForBuild = false;
+
         function applyStatus(data) {
+            if (data.ver && !reloadingForBuild) {
+                if (initialBuild === null) {
+                    initialBuild = { ver: data.ver, git: data.git };
+                } else if (initialBuild.ver !== data.ver || initialBuild.git !== data.git) {
+                    reloadingForBuild = true;
+                    location.reload();
+                    return;
+                }
+            }
             document.getElementById('timerDisplay').textContent = data.time;
             const parts = String(data.time).split(':');
             const min = parseInt(parts[0], 10) || 0;
