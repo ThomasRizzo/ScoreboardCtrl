@@ -379,15 +379,17 @@ fn log_http(parts: &picoserve::request::RequestParts<'_>, action: &str) {
 impl picoserve::routing::RequestHandlerService for MarkUi {
     async fn call_request_handler_service<R: Read, W: ResponseWriter<Error = R::Error>>(
         &self,
-        state: &(),
-        path_parameters: (),
+        _state: &(),
+        _path_parameters: (),
         request: Request<'_, R>,
         response_writer: W,
     ) -> Result<ResponseSent, W::Error> {
         mark_ui_served();
         log_http(&request.parts, "UI");
-        picoserve::response::File::html(UI_HTML)
-            .call_request_handler_service(state, path_parameters, request, response_writer)
+        picoserve::response::Response::ok(UI_HTML)
+            .with_content_type("text/html; charset=utf-8")
+            .with_headers(("Cache-Control", "no-store"))
+            .write_to(request.body_connection.finalize().await?, response_writer)
             .await
     }
 }

@@ -977,7 +977,19 @@
                 .catch(showErr);
         });
 
+        let initialBuild = null;
+        let reloadingForBuild = false;
+
         function applyStatus(data) {
+            if (data.ver && !reloadingForBuild) {
+                if (initialBuild === null) {
+                    initialBuild = { ver: data.ver, git: data.git };
+                } else if (initialBuild.ver !== data.ver || initialBuild.git !== data.git) {
+                    reloadingForBuild = true;
+                    location.reload();
+                    return;
+                }
+            }
             document.getElementById('timerDisplay').textContent = data.time;
             const parts = String(data.time).split(':');
             const min = parseInt(parts[0], 10) || 0;
