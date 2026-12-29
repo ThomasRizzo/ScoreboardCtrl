@@ -1191,6 +1191,206 @@
 
         connectEvents();
         startFallback();
+
+        // Keep phone screens awake while watching the scoreboard.
+        // Uses Screen Wake Lock when available (HTTPS / Android), and falls back to
+        // a tiny muted looping H.264/MP4 video for iOS Safari over plain http://.
+        // Strictly feature-detected and defensive so unsupported browsers silently ignore it.
+        (function initKeepAwake() {
+            try {
+                if (typeof Promise === 'undefined' || typeof document === 'undefined') return;
+                const KEEP_AWAKE_MP4 = 'data:video/mp4;base64,AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAMVbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAB9AAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAkB0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAB9AAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAABAAAAAQAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAfQAAAAAAABAAAAAAG4bWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAABAAAAAgABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAABY21pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAASNzdGJsAAAAt3N0c2QAAAAAAAAAAQAAAKdhdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAABAAEABIAAAASAAAAAAAAAABFUxhdmM2MS4xOS4xMDEgbGlieDI2NAAAAAAAAAAAAAAAGP//AAAALWF2Y0MBQsAe/+EAFWdCwB7d7ARAAAADAEAAAAMAg8WL4AEABWjOA5EyAAAAEHBhc3AAAAABAAAAAQAAABRidHJ0AAAAAAAAChAAAAAAAAAAGHN0dHMAAAAAAAAAAQAAAAIAAEAAAAAAHHN0c2MAAAAAAAAAAQAAAAEAAAACAAAAAQAAABxzdHN6AAAAAAAAAAAAAAACAAACdAAAABAAAAAUc3RjbwAAAAAAAAABAAADRQAAAGF1ZHRhAAAAWW1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAG1kaXJhcHBsAAAAAAAAAAAAAAAALGlsc3QAAAAkqXRvbwAAABxkYXRhAAAAAQAAAABMYXZmNjEuNy4xMDMAAAAIZnJlZQAAAoxtZGF0AAACYAYF//9c3EXpvebZSLeWLNgg2SPu73gyNjQgLSBjb3JlIDE2NCByMzEwOCAzMWUxOWY5IC0gSC4yNjQvTVBFRy00IEFWQyBjb2RlYyAtIENvcHlsZWZ0IDIwMDMtMjAyMyAtIGh0dHA6Ly93d3cudmlkZW9sYW4ub3JnL3gyNjQuaHRtbCAtIG9wdGlvbnM6IGNhYmFjPTAgcmVmPTEgZGVibG9jaz0xOi0zOi0zIGFuYWx5c2U9MHgxOjB4MTExIG1lPWhleCBzdWJtZT03IHBzeT0xIHBzeV9yZD0yLjAwOjAuNzAgbWl4ZWRfcmVmPTAgbWVfcmFuZ2U9MTYgY2hyb21hX21lPTEgdHJlbGxpcz0xIDh4OGRjdD0wIGNxbT0wIGRlYWR6b25lPTIxLDExIGZhc3RfcHNraXA9MSBjaHJvbWFfcXBfb2Zmc2V0PS00IHRocmVhZHM9MSBsb29rYWhlYWRfdGhyZWFkcz0xIHNsaWNlZF90aHJlYWRzPTAgbnI9MCBkZWNpbWF0ZT0xIGludGVybGFjZWQ9MCBibHVyYXlfY29tcGF0PTAgY29uc3RyYWluZWRfaW50cmE9MCBiZnJhbWVzPTAgd2VpZ2h0cD0wIGtleWludD0xIGtleWludF9taW49MSBzY2VuZWN1dD00MCBpbnRyYV9yZWZyZXNoPTAgcmM9Y3JmIG1idHJlZT0wIGNyZj00MC4wIHFjb21wPTAuNjAgcXBtaW49MCBxcG1heD02OSBxcHN0ZXA9NCBpcF9yYXRpbz0xLjQwIGFxPTE6MS4yMACAAAAADGWIhAVznJigACTXgAAAAAxliIIB7OcmKAALb+A=';
+                const GESTURE_EVENTS = ['touchstart', 'pointerdown', 'click'];
+                let wakeLock = null;
+                let wakeLockActive = false;
+                let videoEl = null;
+                let gestureArmed = false;
+
+                function supportsWakeLock() {
+                    try {
+                        return typeof navigator !== 'undefined'
+                            && navigator !== null
+                            && 'wakeLock' in navigator
+                            && navigator.wakeLock !== null
+                            && typeof navigator.wakeLock.request === 'function';
+                    } catch (_) {
+                        return false;
+                    }
+                }
+
+                function requestWakeLock() {
+                    if (!supportsWakeLock()) return Promise.resolve(false);
+                    if (wakeLockActive && wakeLock) return Promise.resolve(true);
+                    try {
+                        const p = navigator.wakeLock.request('screen');
+                        if (!p || typeof p.then !== 'function') return Promise.resolve(false);
+                        return p.then((sentinel) => {
+                            wakeLock = sentinel;
+                            wakeLockActive = true;
+                            try {
+                                if (sentinel && typeof sentinel.addEventListener === 'function') {
+                                    sentinel.addEventListener('release', () => {
+                                        if (wakeLock === sentinel) {
+                                            wakeLock = null;
+                                            wakeLockActive = false;
+                                        }
+                                    });
+                                }
+                            } catch (_) {}
+                            return true;
+                        }, () => {
+                            wakeLock = null;
+                            wakeLockActive = false;
+                            return false;
+                        });
+                    } catch (_) {
+                        wakeLock = null;
+                        wakeLockActive = false;
+                        return Promise.resolve(false);
+                    }
+                }
+
+                function releaseWakeLock() {
+                    const s = wakeLock;
+                    wakeLock = null;
+                    wakeLockActive = false;
+                    if (!s) return;
+                    try {
+                        if (typeof s.release === 'function') {
+                            const p = s.release();
+                            if (p && typeof p.catch === 'function') p.catch(() => {});
+                        }
+                    } catch (_) {}
+                }
+
+                function ensureVideo() {
+                    if (videoEl) return videoEl;
+                    try {
+                        if (!document.createElement || !document.body) return null;
+                        const v = document.createElement('video');
+                        if (!v || typeof v.play !== 'function') return null;
+                        v.setAttribute('playsinline', '');
+                        v.setAttribute('webkit-playsinline', '');
+                        v.setAttribute('muted', '');
+                        v.setAttribute('loop', '');
+                        v.setAttribute('disableRemotePlayback', '');
+                        v.setAttribute('aria-hidden', 'true');
+                        v.setAttribute('tabindex', '-1');
+                        v.muted = true;
+                        v.playsInline = true;
+                        v.loop = true;
+                        try { v.disableRemotePlayback = true; } catch (_) {}
+                        v.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0.01;pointer-events:none;z-index:-1;';
+                        v.src = KEEP_AWAKE_MP4;
+                        document.body.appendChild(v);
+                        videoEl = v;
+                        return v;
+                    } catch (_) {
+                        return null;
+                    }
+                }
+
+                function startVideoFallback() {
+                    const v = ensureVideo();
+                    if (!v) return Promise.resolve(false);
+                    try {
+                        if (!v.paused) return Promise.resolve(true);
+                        const p = v.play();
+                        if (p && typeof p.then === 'function') {
+                            return p.then(() => true, () => false);
+                        }
+                        return Promise.resolve(!v.paused);
+                    } catch (_) {
+                        return Promise.resolve(false);
+                    }
+                }
+
+                function stopVideoFallback() {
+                    if (!videoEl) return;
+                    try {
+                        if (typeof videoEl.pause === 'function') videoEl.pause();
+                    } catch (_) {}
+                }
+
+                function disarmGesture() {
+                    if (!gestureArmed) return;
+                    gestureArmed = false;
+                    for (const ev of GESTURE_EVENTS) {
+                        try { document.removeEventListener(ev, onUserGesture, true); } catch (_) {}
+                    }
+                }
+
+                function armGesture() {
+                    if (gestureArmed) return;
+                    gestureArmed = true;
+                    for (const ev of GESTURE_EVENTS) {
+                        try {
+                            document.addEventListener(ev, onUserGesture, { capture: true, passive: true });
+                        } catch (_) {
+                            try { document.addEventListener(ev, onUserGesture, true); } catch (_) {}
+                        }
+                    }
+                }
+
+                function activateKeepAwake() {
+                    try {
+                        if (document.visibilityState === 'hidden') return;
+                        if (supportsWakeLock()) {
+                            requestWakeLock().then((ok) => {
+                                if (ok) {
+                                    stopVideoFallback();
+                                    disarmGesture();
+                                } else {
+                                    startVideoFallback().then((vOk) => {
+                                        if (vOk) disarmGesture();
+                                        else armGesture();
+                                    }).catch(() => {});
+                                }
+                            }).catch(() => {});
+                        } else {
+                            // Call synchronously inside the user gesture handler for iOS Safari.
+                            startVideoFallback().then((vOk) => {
+                                if (vOk) disarmGesture();
+                                else armGesture();
+                            }).catch(() => {});
+                        }
+                    } catch (_) {}
+                }
+
+                function onUserGesture() {
+                    activateKeepAwake();
+                }
+
+                document.addEventListener('visibilitychange', () => {
+                    try {
+                        if (document.visibilityState === 'hidden') {
+                            releaseWakeLock();
+                            stopVideoFallback();
+                        } else {
+                            armGesture();
+                            activateKeepAwake();
+                        }
+                    } catch (_) {}
+                });
+                window.addEventListener('pagehide', () => {
+                    try {
+                        releaseWakeLock();
+                        stopVideoFallback();
+                    } catch (_) {}
+                });
+                window.addEventListener('pageshow', (ev) => {
+                    try {
+                        if (ev && ev.persisted) {
+                            armGesture();
+                            activateKeepAwake();
+                        }
+                    } catch (_) {}
+                });
+
+                armGesture();
+                if (supportsWakeLock()) activateKeepAwake();
+            } catch (_) {}
+        })();
     </script>
 </body>
 </html>

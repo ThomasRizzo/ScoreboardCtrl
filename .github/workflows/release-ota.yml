@@ -44,6 +44,11 @@ jobs:
       - name: Install elf2uf2-rs
         run: command -v elf2uf2-rs || cargo install --locked elf2uf2-rs
 
+      - name: Read crate version
+        run: |
+          VERSION=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="ScoreboardCtrl") | .version')
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
       - name: Host tests
         run: just test-host
 
@@ -54,12 +59,12 @@ jobs:
         run: |
           just ota-artifact-sim
           mkdir -p dist
-          cp "$REL/scoreboard-ctrl.bin" dist/scoreboard-ctrl-ota-sim.bin
+          cp "$REL/scoreboard-ctrl.bin" "dist/scoreboard-ctrl-ota-sim-${VERSION}.bin"
 
       - name: Build OTA image (hardware) + app UF2/ELF
         run: |
           just ota-artifact
-          cp "$REL/scoreboard-ctrl.bin" dist/scoreboard-ctrl-ota.bin
+          cp "$REL/scoreboard-ctrl.bin" "dist/scoreboard-ctrl-ota-${VERSION}.bin"
           cp "$REL/scoreboard-ctrl" dist/scoreboard-ctrl-ota.elf
           elf2uf2-rs "$REL/scoreboard-ctrl" dist/scoreboard-ctrl-ota.uf2
           cp "$REL/scoreboard-bootloader.uf2" dist/
@@ -97,7 +102,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          VERSION=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="ScoreboardCtrl") | .version')
           SHORT=$(git rev-parse --short=7 "$GITHUB_SHA")
           TAG="main-${VERSION}-${SHORT}"
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -109,7 +113,7 @@ jobs:
               echo
               echo "- Commit: $GITHUB_SHA"
               echo "- Version: $VERSION"
-              echo "- OTA URL: http://192.168.0.1/api/ota (POST scoreboard-ctrl-ota.bin)"
+              echo "- OTA URL: http://192.168.0.1/api/ota (POST scoreboard-ctrl-ota-${VERSION}.bin)"
               echo
               echo '```'
               cat dist/SHA256SUMS
