@@ -894,7 +894,17 @@
             customDigits = pad(selectedMin) + pad(selectedSec);
             customFresh = true;
             renderCustomDisplay();
+            // A tap fires pointerup, then a compatibility click hit-tested after
+            // this layer is up. That click lands on the backdrop and closes the
+            // dialog, or on a key and types a digit. Drop that one follow-up.
+            const swallow = (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                document.removeEventListener('click', swallow, true);
+            };
+            document.addEventListener('click', swallow, true);
             customModal.removeAttribute('hidden');
+            setTimeout(() => document.removeEventListener('click', swallow, true), 700);
         }
         function closeCustomModal() {
             customModal.setAttribute('hidden', '');
